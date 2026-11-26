@@ -41,6 +41,8 @@ claude-opencode-agentic-kit/
 │   ├── test-claude-result.py       # usage.log row and tools.log from Claude's stream-json output
 │   ├── test-room-ops-shots.py      # a task's own screenshots only (task-NN-* / slug)
 │   ├── test-ship-leftover-plan.py  # /ship commits a board task's leftover plan file on staging, leaves orphans
+│   ├── test-task-ops.py            # room-ops start-task / merge-task: one squash commit on staging, board [done], error paths leave it untouched
+│   ├── test-preflight.py           # room-ops preflight: empty task / picture mentioned but not attached -> ask the user, no Claude call
 │   ├── test-check-plan-env.py      # the plan check blocks real .env edits, not plans that only mention .env
 │   ├── test-leftover-report.py     # leftover step report: only sections with content, notes never sent alone
 │   ├── test-run-task-prompt.sh     # checks the OpenCode prompts carry the process-safety and selector rules
