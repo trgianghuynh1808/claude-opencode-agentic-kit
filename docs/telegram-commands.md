@@ -63,7 +63,7 @@ Fresh context is automatic: every Tech Lead call is a new `claude -p` process (n
 
 **Auto approval (default, `PLAN_APPROVAL="auto"`).** A plan that passes the automatic check goes straight to OpenCode, with no question asked. The queue **never stops for one task**: three situations pass that task over, tell you once, and carry on with the next one in the list:
 - **Serious risk** (secrets or keys, migrations, CI/deploy files, `rm -rf`): the plan is **held** and you get the plan card with the buttons. Approve it any time; if another task is running it is queued as `approved` and starts right after.
-- **Missing context**: the Tech Lead sets the task to `needs_info` and asks its question (in chat). Answer with `/revise Tn <information>` and the plan is made again, or `/reject Tn`.
+- **Missing context**: the task is set to `needs_info` and the question is asked in chat, by the Tech Lead, or at once by the daemon without a Claude call when the task is empty (only an opening line ending with `:`) or mentions a picture ("hình trên", "ảnh này") that was never attached. Answer with `/revise Tn <information>` and the plan is made again, or `/reject Tn`.
 - **Blocked** (touches `.env`, deletes data, stuck after the fix cycles): the task is `BLOCKED`, the room stays on; `/resume` tries it again.
 Softer doubts (more than 8 steps, a lockfile, no test command) are approved with a note for you. With `PLAN_APPROVAL="ask"` every plan waits for you (card below) and the queue waits too. The daemon always finishes the running task first, then approved plans, then new tasks.
 

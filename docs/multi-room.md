@@ -29,17 +29,18 @@ Telegram Topic #b ─┼─► bridge-bot ◄─ files ─►┤
 
    | State | Who acts | Next state |
    |---|---|---|
-   | `pending` | Tech Lead (Claude) writes the plan on branch `task/<slug>` (no hand-off yet). If context is missing it asks a question instead | `plan_ready` (or `needs_info`) |
+   | `pending` | First code runs `room-ops.py preflight` (no Claude call): an empty task (title ends with `:`) or a title that points at a picture ("hình trên", "ảnh này") with nothing attached is asked about at once. Otherwise the Tech Lead (Claude) runs `room-ops.py start-task` and writes the plan on branch `task/<slug>` (no hand-off yet); if context is missing it asks a question instead | `plan_ready` (or `needs_info`) |
    | `plan_ready` | Code checks the plan and sends the **plan card**. `PLAN_APPROVAL=auto`: `OK`/`REVIEW` → approved and handed off, `CRITICAL` → held, `BLOCK` → blocked. `ask`: always held | `in_progress`, `awaiting_plan`, or `BLOCKED` |
    | `awaiting_plan` | You: ✅ Duyệt / ✏️ Sửa plan / ❌ Hủy (or `/approve`, `/revise`, `/reject`). Costs nothing while it waits | `in_progress` (or `approved` if another task is running), `revise`, `cancelled` |
    | `needs_info` | You answer with `/revise Tn <information>` | `pending` (plan is made again) |
    | `revise` | Tech Lead edits the plan according to your feedback (`plan(rev-N)` commit), a new card is sent | `plan_ready` |
    | `approved` | Waits its turn; the daemon hands it off when nothing else is running | `in_progress` |
-   | `in_progress` | The daemon itself waits for OpenCode (reads `.agents/status`); when it is `done` or `stuck`, Tech Lead (Claude) verifies, reviews, fixes (max `MAX_FIX_CYCLES`) and squash-merges into `staging` | `done` |
+   | `in_progress` | The daemon itself waits for OpenCode (reads `.agents/status`); when it is `done` or `stuck`, Tech Lead (Claude) verifies, reviews and fixes (max `MAX_FIX_CYCLES`); on PASS it runs `room-ops.py merge-task`, which squash-merges into `staging` as one commit, deletes the task branch, sets `[done]` and writes the Activity Log line (nothing is marked done unless the commit exists) | `done` |
 
    The daemon works in this order: the task already running → plans you approved → new tasks. With `PLAN_APPROVAL=auto`, tasks waiting on you (`awaiting_plan`, `needs_info`, `BLOCKED`) are passed over so the queue keeps moving.
 
    Plan checks (`room-ops.py check-plan`): **BLOCK** = no steps, touches `.env`, `DROP`/`TRUNCATE`/`DELETE FROM`. **CRITICAL** = secrets/credentials, migrations, CI/deploy config, `rm -rf`. **REVIEW** = more than 8 steps, a step without a difficulty label, lockfiles, no concrete test command (approved with a note). Anything else is `OK`.
+   The plan prompt lists these rules up front, so the first draft passes instead of costing a second planning call.
    The plan check does not compare the plan with the task title (that needs judgement); keep tasks small and check the plan in the log if a task is risky.
 
 3. All tasks done → phase `AWAITING_SHIP_APPROVAL`; you get the evidence and then the approval card, all built by code:

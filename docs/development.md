@@ -17,7 +17,7 @@ claude-opencode-agentic-kit/
 │   ├── manager-loop.sh             # multi-room: daemon (inbox, board state machine, waits for OpenCode, calls Claude only when needed)
 │   ├── agent-room.sh               # multi-room: init | start | stop | status for a project room
 │   ├── board-view.sh               # multi-room: board pane of the tmux dashboard (redraws only on change)
-│   ├── room-ops.py                 # multi-room: deterministic commands, plan checks, ship (with timing), usage/tools log, /resume (no AI)
+│   ├── room-ops.py                 # multi-room: deterministic commands, plan checks, preflight, start-task/merge-task, ship (with timing), usage/tools log, /resume (no AI)
 │   ├── wait-task.sh                # Claude waits for OpenCode (done / stuck / running)
 │   └── notify.sh                   # desktop notification
 ├── tools/                          # kit maintenance only (not installed into projects)
