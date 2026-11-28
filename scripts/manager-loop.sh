@@ -17,6 +17,8 @@
 #   POLL (giây, mặc định 3) · CLAUDE_FLAGS (mặc định --dangerously-skip-permissions)
 #   MODEL_MANAGER, MODEL_TECHLEAD (alias haiku|sonnet|opus hoặc id; trống = mặc định của claude)
 #   MAX_TURNS_MANAGER (20), MAX_TURNS_TECHLEAD (150), MAX_TURNS_PLAN (40)
+#   PLAN_TIMEOUT (600 giây: OpenCode lên plan quá hạn thì bị dừng và rơi về Claude)
+#   PLAN_ENGINE (claude|opencode) · PLAN_MODEL (provider/model): opencode = OpenCode lên/sửa plan, lỗi thì rơi về Claude. Đổi nhanh: /config plan_engine opencode
 
 set -uo pipefail
 
@@ -68,6 +70,7 @@ room_env() {   # nạp lại mỗi vòng để thấy thay đổi mới
   MAX_FIX_CYCLES="${MAX_FIX_CYCLES:-2}"; PLAN_APPROVAL="${PLAN_APPROVAL:-auto}"
   MODEL_MANAGER="${MODEL_MANAGER:-}"; MODEL_TECHLEAD="${MODEL_TECHLEAD:-}"
   MAX_TURNS_MANAGER="${MAX_TURNS_MANAGER:-20}"; MAX_TURNS_TECHLEAD="${MAX_TURNS_TECHLEAD:-150}"; MAX_TURNS_PLAN="${MAX_TURNS_PLAN:-40}"
+  PLAN_ENGINE="${PLAN_ENGINE:-claude}"; PLAN_MODEL="${PLAN_MODEL:-}"   # PLAN_ENGINE=opencode + PLAN_MODEL=provider/model: OpenCode lên/sửa plan thay cho Claude
 }
 
 set_env_key() { # key value
@@ -119,7 +122,15 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   # CLAUDE_TOOLS in room.env overrides it; CLAUDE_TOOLS=default keeps all of Claude's tools.
   if [[ -z "${RC_TOOLS+x}" && "${CLAUDE_TOOLS:-Bash,Read,Write,Edit}" != default ]]; then args+=(--tools "${CLAUDE_TOOLS:-Bash,Read,Write,Edit}"); fi
 
-  log "▶ ${role}: ${label}${model:+ [$model]}"
+  # Công tắc plan: PLAN_ENGINE=opencode đưa lượt lên/sửa plan sang OpenCode (đỡ quota Claude). Verify/review/merge và /plan Q&A vẫn là Claude.
+  local engine=claude
+  if [[ "$role" == techlead && "$PLAN_ENGINE" == opencode && -n "$PLAN_MODEL" && -z "${RC_TOOLS+x}" ]]; then
+    case "$label" in *"lên plan"*|*"sửa plan"*) engine=opencode ;; esac
+  fi
+  if [[ "$engine" == opencode ]] && ! command -v opencode >/dev/null; then
+    log "⚠ PLAN_ENGINE=opencode nhưng chưa cài opencode, lên plan bằng Claude"; engine=claude
+  fi
+  log "▶ ${role}: ${label}${model:+ [$model]}$([[ "$engine" == opencode ]] && printf " [opencode %s]" "$PLAN_MODEL")"
   if [[ "$role" == techlead && -z "${RC_QUIET:-}" ]]; then
     case "$label" in
       *"lên plan"*) say_user "Mình bắt đầu **lên plan** cho **${label%% *}** nha 📝" techlead ;;
@@ -145,15 +156,30 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
       done ) &
     PROGRESS_PID=$!
   fi
-  # shellcheck disable=SC2086
-  raw="$(claude "${args[@]}" $flags 2>>"$LOGDIR/$role.err")"; crc=$?
+  local used_model="$model"
+  if [[ "$engine" == opencode ]]; then
+    # CLAUDE.md không tự nạp trong OpenCode (nó đọc AGENTS.md), nên nhắc đọc luật Tech Lead trước
+    raw="$(perl -e 'alarm shift; exec @ARGV' "${PLAN_TIMEOUT:-600}" opencode run --model "$PLAN_MODEL" --format json "Trước tiên đọc CLAUDE.md ở gốc project (mục Autopilot/AUTO_MODE và luật lên plan), rồi làm đúng việc dưới đây.
+
+$2" 2>>"$LOGDIR/$role.err")"; crc=$?
+    used_model="$PLAN_MODEL"
+    text="$(printf '%s' "$raw" | python3 "$OPS" opencode-result "$role" "$label" "$used_model")"; prc=$?
+    if (( crc != 0 || prc != 0 )); then
+      log "⚠ OpenCode lên plan lỗi (mã $crc/$prc): ${text:0:200}. Rơi về Claude cho lượt này"
+      engine=claude
+    fi
+  fi
+  if [[ "$engine" == claude ]]; then
+    # shellcheck disable=SC2086
+    raw="$(claude "${args[@]}" $flags 2>>"$LOGDIR/$role.err")"; crc=$?
+  fi
   if [[ -n "$PROGRESS_PID" ]]; then
     pkill -P "$PROGRESS_PID" 2>/dev/null; kill "$PROGRESS_PID" 2>/dev/null; wait "$PROGRESS_PID" 2>/dev/null
     PROGRESS_PID=""
     [[ -n "${CUR_SLUG:-}" ]] && report_progress "$CUR_SLUG" --flush   # lần cuối: bắt những gì xảy ra sau lượt kiểm tra cuối cùng
   fi
   [[ -n "$tl_kind" ]] && printf '%s %s_end\n' "$(date +%s)" "$tl_kind" >> "$AG/timeline/$CUR_SLUG.log"
-  text="$(printf '%s' "$raw" | python3 "$OPS" claude-result "$role" "$label" "$model")"; prc=$?
+  [[ "$engine" == claude ]] && { text="$(printf '%s' "$raw" | python3 "$OPS" claude-result "$role" "$label" "$model")"; prc=$?; }
   LAST_TEXT="$text"
   while IFS= read -r l; do
     printf '%s\n' "$l" >> "$LOGDIR/$role.log"

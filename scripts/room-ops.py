@@ -22,6 +22,7 @@ Used by scripts/manager-loop.sh so the Manager only needs Claude for judgement c
   room-ops.py finalize              build the ship report (outbox, APPROVE_SHIP), phase AWAITING_SHIP_APPROVAL
   room-ops.py progress <slug>       report new progress (plan, steps, tests, verify, fix, merge) read from the task file and git
   room-ops.py claude-result <role> <label> <model>   stdin: `claude -p --output-format stream-json --verbose` (or json); prints text, logs usage and tool calls
+  room-ops.py opencode-result <role> <label> <model> stdin: `opencode run --format json`; same as claude-result (used when PLAN_ENGINE=opencode)
 """
 import glob
 import collections
@@ -115,6 +116,8 @@ CONFIG = [
     ("chat", "CHAT_WITH_CLAUDE", "Chat With Claude", "bool", "false", "bật = Claude trả lời tin thường (tốn quota)"),
     ("model_manager", "MODEL_MANAGER", "Manager Model", "model", "", "haiku, sonnet, opus hoặc id đầy đủ; `default` = mặc định của claude"),
     ("model_techlead", "MODEL_TECHLEAD", "Tech Lead Model", "model", "", "như trên"),
+    ("plan_engine", "PLAN_ENGINE", "Plan Engine", ("claude", "opencode"), "claude", "ai lên plan (và sửa plan): claude = Tech Lead Claude · opencode = OpenCode với `plan_model` (đỡ quota Claude; verify/review/merge vẫn là Claude)"),
+    ("plan_model", "PLAN_MODEL", "Plan Model", "model", "", "model cho plan khi `plan_engine opencode`, dạng provider/model (xem `opencode models`), ví dụ openai/gpt-..."),
     ("fix_cycles", "MAX_FIX_CYCLES", "Max Fix Cycles", (1, 5), "2", "số vòng sửa tối đa trước khi báo kẹt (1 đến 5)"),
     ("keep_shipped", "KEEP_SHIPPED", "Keep Shipped", (0, 50), "5", "số task đã ship giữ lại trên board sau /ship (0 đến 50)"),
 ]
@@ -269,7 +272,7 @@ def status_text():
     pretty = {"Plan Approval": lambda v: "bạn duyệt plan" if v == "ask" else "tự duyệt", "Commit Links": lambda v: "bật" if v == "ON" else "tắt",
               "Auto Split": lambda v: "mỗi dòng một task" if v == "lines" else "Claude tách", "Chat With Claude": lambda v: "bật" if v == "ON" else "tắt"}
     names = {"Plan Approval": "Duyệt plan", "Commit Links": "Link commit", "Auto Split": "Tách /auto", "Chat With Claude": "Claude trả lời tin thường",
-             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
+             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Plan Engine": "Ai lên plan", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
              "Dev Port": "Cổng dev"}
     for label, value in config_pairs(e):
         shown = pretty.get(label, lambda v: v)(value)
@@ -1849,6 +1852,65 @@ def cmd_claude_result(role, label, model):
     return 0
 
 
+def parse_opencode_output(raw):
+    """(text, usage dict, tool calls, error) from `opencode run --format json` (NDJSON events: text, tool_use, step_finish, error)."""
+    texts, tools, err = [], [], None
+    use = {"turns": 0, "cost": 0.0, "input": 0, "output": 0, "cache_read": 0, "cache_create": 0}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        part = ev.get("part") or {}
+        t = ev.get("type")
+        if t == "text" and part.get("text"):
+            texts.append(part["text"])
+        elif t == "tool_use":
+            inp = (part.get("state") or {}).get("input") or {}
+            name = str(part.get("tool", "?"))
+            tools.append((name.capitalize(), _tool_target(name.capitalize(), {**inp, "file_path": inp.get("filePath") or inp.get("file_path")})))
+        elif t == "step_finish":
+            tk = part.get("tokens") or {}
+            c = tk.get("cache") or {}
+            use["turns"] += 1
+            use["cost"] += part.get("cost") or 0
+            use["input"] += tk.get("input", 0)
+            use["output"] += tk.get("output", 0)
+            use["cache_read"] += c.get("read", 0)
+            use["cache_create"] += c.get("write", 0)
+        elif t == "error":
+            err = json.dumps(ev.get("error") or ev, ensure_ascii=False)[:400]
+    return "\n".join(texts).strip(), use, tools, err
+
+
+def cmd_opencode_result(role, label, model):
+    raw = sys.stdin.read()
+    text, use, tools, err = parse_opencode_output(raw)
+    ok = err is None and use["turns"] > 0
+    os.makedirs(os.path.dirname(USAGE_LOG), exist_ok=True)
+    with open(USAGE_LOG, "a", encoding="utf8") as f:
+        f.write(json.dumps({
+            "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "role": role, "label": label, "model": model or "default",
+            "engine": "opencode", "turns": use["turns"], "cost_usd": use["cost"], "input": use["input"], "output": use["output"],
+            "cache_read": use["cache_read"], "cache_create": use["cache_create"], "ok": ok, "subtype": "success" if ok else "error",
+            "tools": dict(collections.Counter(n for n, _ in tools))}, ensure_ascii=False) + "\n")
+    if tools:
+        with open(os.path.join(os.path.dirname(USAGE_LOG), TOOLS_LOG_NAME), "a", encoding="utf8") as f:
+            f.write(f"━━ {datetime.now():%F %T} {role} · {label} (opencode)\n")
+            for i, (n, tgt) in enumerate(tools, 1):
+                f.write(f"{i:3}. {n:<6} {tgt}\n")
+    if not ok:
+        print(f"[lỗi: {err or 'OpenCode không trả về lượt nào (model chưa kết nối? chạy /connect)'}] {text}".strip())
+        return 4
+    print(text)
+    return 0
+
+
 READ_ONLY = False   # set while answering during a Claude call: must not write the board the Tech Lead is editing
 READ_ONLY_CMDS = ("/status", "/usage")
 
@@ -1968,6 +2030,8 @@ def main(argv):
         return 0
     if c == "claude-result":
         return cmd_claude_result(*a)
+    if c == "opencode-result":
+        return cmd_opencode_result(*a)
     if c == "usage":
         print(cmd_usage(int(a[0]) if a and a[0].isdigit() else 1))
         return 0

@@ -75,6 +75,9 @@ PLAN_APPROVAL="auto"
 COMMIT_LINKS="true"
 # Chế độ /plan (Tech Lead đọc repo để trả lời câu hỏi): giới hạn số lượt
 MAX_TURNS_PLAN="40"
+# Ai lên/sửa plan: "claude" (mặc định) hoặc "opencode" (dùng PLAN_MODEL, vd openai/<model>; lỗi thì tự rơi về Claude). Đổi nhanh: /config plan_engine opencode
+PLAN_ENGINE="claude"
+PLAN_MODEL=""
 # /task tách task: "lines" (mỗi dòng một task, không tốn Claude) hoặc "claude" (Manager tách)
 AUTO_SPLIT="lines"
 # Sau /ship, giữ lại bao nhiêu task đã ship gần nhất trên board (phần cũ hơn được gỡ và ghi vào Activity Log)

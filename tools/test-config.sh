@@ -62,6 +62,10 @@ cmd /config model_techlead sonnet >/dev/null; cmd /config manager_model haiku >/
 check "models: a name is stored, the board shows it"            '[[ "$(envval MODEL_TECHLEAD)" == sonnet ]] && grep -q "Tech Lead Model:\*\* sonnet" .agents/board.md'
 cmd /config model_techlead default >/dev/null
 check "default clears the model"                                '[[ -z "$(envval MODEL_TECHLEAD)" ]] && grep -q "Tech Lead Model:\*\* default" .agents/board.md'
+cmd /config plan_engine opencode >/dev/null; cmd /config plan_model openai/some-model >/dev/null
+check "plan engine + model switch: stored and shown on the board" '[[ "$(envval PLAN_ENGINE)" == opencode && "$(envval PLAN_MODEL)" == openai/some-model ]] && grep -q "Plan Engine:\*\* opencode" .agents/board.md'
+cmd /config plan_engine claude >/dev/null
+check "switching back to claude is one command"                 '[[ "$(envval PLAN_ENGINE)" == claude ]]'
 cmd /config fix_cycles 3 >/dev/null
 check "numbers are accepted inside their range"                 '[[ "$(envval MAX_FIX_CYCLES)" == 3 ]]'
 R="$(cmd /config fix_cycles 99)"

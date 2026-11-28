@@ -42,4 +42,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check("usage row has tool counts", row["tools"] == {"Read": 1, "Grep": 1, "Bash": 1} and row["turns"] == 3)
     log = open(os.path.join(tmp, "logs", "tools.log")).read()
     check("tools.log lists the file that was read", "Read   /p/CLAUDE.md" in log and "T1 lên plan" in log)
+
+# --- opencode-result (PLAN_ENGINE=opencode) ---
+oc = "\n".join(json.dumps(e) for e in [
+    {"type": "step_start", "part": {"type": "step-start"}},
+    {"type": "tool_use", "part": {"type": "tool", "tool": "read", "state": {"input": {"filePath": "/p/CLAUDE.md"}}}},
+    {"type": "tool_use", "part": {"type": "tool", "tool": "bash", "state": {"input": {"command": "git status"}}}},
+    {"type": "step_finish", "part": {"tokens": {"input": 10, "output": 5, "cache": {"read": 100, "write": 20}}, "cost": 0.5}},
+    {"type": "text", "part": {"type": "text", "text": "Xong plan T01"}},
+    {"type": "step_finish", "part": {"tokens": {"input": 1, "output": 2, "cache": {"read": 3, "write": 4}}, "cost": 0}}])
+text, use, otools, err = mod.parse_opencode_output(oc)
+check("opencode: text, turns and tokens summed over steps", text == "Xong plan T01" and use["turns"] == 2 and use["input"] == 11 and use["cache_read"] == 103 and use["cache_create"] == 24)
+check("opencode: tool calls listed", otools == [("Read", "/p/CLAUDE.md"), ("Bash", "git status")] and err is None)
+with tempfile.TemporaryDirectory() as tmp:
+    mod.USAGE_LOG = os.path.join(tmp, "logs", "usage.log")
+    sys.stdin = io.StringIO(oc)
+    out = io.StringIO(); old, sys.stdout = sys.stdout, out
+    rc = mod.cmd_opencode_result("techlead", "T1 lên plan", "openai/x")
+    sys.stdout = old
+    row = json.loads(open(mod.USAGE_LOG).read().splitlines()[-1])
+    check("opencode: exit 0, usage row marked engine=opencode", rc == 0 and out.getvalue().strip() == "Xong plan T01" and row["engine"] == "opencode" and row["ok"])
+    sys.stdin = io.StringIO(json.dumps({"type": "error", "error": {"name": "AuthError"}}))
+    out = io.StringIO(); old, sys.stdout = sys.stdout, out
+    rc = mod.cmd_opencode_result("techlead", "T1 lên plan", "openai/x")
+    sys.stdout = old
+    check("opencode: an error event (or no steps) fails so the daemon can fall back to Claude", rc == 4 and "AuthError" in out.getvalue())
 sys.exit(1 if bad else 0)
