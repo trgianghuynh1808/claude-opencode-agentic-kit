@@ -78,6 +78,8 @@ MAX_TURNS_PLAN="40"
 # Ai lên/sửa plan: "claude" (mặc định) hoặc "opencode" (dùng PLAN_MODEL, vd openai/<model>; lỗi thì tự rơi về Claude). Đổi nhanh: /config plan_engine opencode
 PLAN_ENGINE="claude"
 PLAN_MODEL=""
+# Giữ máy thức khi phòng chạy (macOS caffeinate). "false" = để máy tự ngủ.
+KEEP_AWAKE="true"
 # /task tách task: "lines" (mỗi dòng một task, không tốn Claude) hoặc "claude" (Manager tách)
 AUTO_SPLIT="lines"
 # Sau /ship, giữ lại bao nhiêu task đã ship gần nhất trên board (phần cũ hơn được gỡ và ghi vào Activity Log)
@@ -143,10 +145,18 @@ ensure_bridge() {   # bật bridge bot nếu chưa chạy (cần .agents/kit-dir
   fi
 }
 
+# macOS ngủ thì daemon và OpenCode bị đóng băng giữa chừng (tác vụ "đứng" hàng giờ). Bọc manager/watcher bằng caffeinate
+# (-i không ngủ vì rảnh, -s không ngủ hệ thống khi cắm sạc). Tắt bằng KEEP_AWAKE="false" trong room.env; không có caffeinate (Linux) thì bỏ qua.
+awake_prefix() {
+  [[ "$(grep -E '^KEEP_AWAKE=' "$AG/room.env" 2>/dev/null | tail -1 | cut -d'"' -f2)" == false ]] && return 0
+  command -v caffeinate >/dev/null 2>&1 && printf 'caffeinate -i -s '
+  return 0
+}
+
 cmd_start() {
   [[ -f "$AG/room.env" ]] || die "Chưa init phòng này."
   ensure_bridge
-  local name r; name="$(room_name)"; r="$(runner)"
+  local name r aw; name="$(room_name)"; r="$(runner)"; aw="$(awake_prefix)"
   case "$r" in
     pm2)
       pm2 describe "room-$name-manager" >/dev/null 2>&1 && die "Phòng đã chạy (pm2). Dùng stop trước."
@@ -158,9 +168,9 @@ cmd_start() {
       mkdir -p "$AG/logs"; touch "$AG/logs/activity.log"
       # dashboard: board (trái trên) · log gộp (trái dưới) · OpenCode watcher (phải); manager-loop chạy ở cửa sổ riêng
       tmux new-session -d -s "room-$name" -n dashboard -c "$ROOM_DIR" "scripts/board-view.sh"
-      tmux split-window -h -t "room-$name:dashboard" -c "$ROOM_DIR" "scripts/watch-tasks.sh"
+      tmux split-window -h -t "room-$name:dashboard" -c "$ROOM_DIR" "${aw}scripts/watch-tasks.sh"
       tmux split-window -v -t "room-$name:dashboard.0" -c "$ROOM_DIR" "tail -n 40 -F $AG/logs/activity.log"
-      tmux new-window -t "room-$name" -n manager -c "$ROOM_DIR" "scripts/manager-loop.sh"
+      tmux new-window -t "room-$name" -n manager -c "$ROOM_DIR" "${aw}scripts/manager-loop.sh"
       tmux set-option -t "room-$name" mouse on >/dev/null
       tmux select-window -t "room-$name:dashboard"
       echo "✅ Phòng '$name' chạy bằng tmux: session room-$name (tmux attach -t room-$name)" ;;
