@@ -31,11 +31,21 @@ const ROOMS = path.join(T, "rooms.json");
 fs.writeFileSync(ROOMS, JSON.stringify({ rooms: [{ topicId: 1, name: "alpha", path: pa }, { topicId: 2, name: "beta", path: pb }] }));
 fs.mkdirSync(path.join(T, "home"), { recursive: true });
 const free = () => new Promise((res) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); });
+// a fake `opencode` first on PATH: `models` lists three models, `run` answers like the real CLI (or fails for bad/fail)
+fs.mkdirSync(path.join(T, "bin"), { recursive: true });
+fs.writeFileSync(path.join(T, "bin", "opencode"), `#!/usr/bin/env bash
+if [[ "$1" == models ]]; then printf 'openai/gpt-6.2-sol\\nopenai/gpt-6.2-astra\\nopencode-go/glm-5.3\\nbad/fail\\n'; exit 0; fi
+if [[ "$1" == run ]]; then
+  if [[ "$3" == bad/fail ]]; then echo '{"type":"error","error":{"name":"ProviderAuthError"}}'; exit 1; fi
+  echo '{"type":"text","part":{"type":"text","text":"xong"}}'
+  echo '{"type":"step_finish","part":{"tokens":{"input":9,"output":2}}}'; exit 0
+fi
+`, { mode: 0o755 });
 const PORT = await free();
 const TOKEN = "t".repeat(48);
 fs.writeFileSync(path.join(T, "token"), TOKEN + "\n");
 const server = spawn("node", [path.join(KIT, "dashboard", "server.mjs")], {
-  env: { ...process.env, DASH_PORT: String(PORT), AGENT_ROOMS_FILE: ROOMS, DASH_DATA_DIR: path.join(T, "data"), DASH_TOKEN_FILE: path.join(T, "token"), HOME: path.join(T, "home"), KIT_PROJECTS_DIR: path.join(T, "projects") },
+  env: { ...process.env, PATH: `${path.join(T, "bin")}:${process.env.PATH}`, DASH_PORT: String(PORT), AGENT_ROOMS_FILE: ROOMS, DASH_DATA_DIR: path.join(T, "data"), DASH_TOKEN_FILE: path.join(T, "token"), HOME: path.join(T, "home"), KIT_PROJECTS_DIR: path.join(T, "projects") },
   stdio: "ignore" });
 const stop = () => { server.kill(); fs.rmSync(T, { recursive: true, force: true }); };
 process.on("exit", stop);
@@ -158,6 +168,31 @@ fs.appendFileSync(path.join(pa, ".agents", "logs", "manager.log"), "[2026-11-30 
 const a3 = J(await pending);
 check("long poll: it returns as soon as a log changes the result", a3.hash && a3.hash !== a1.hash && Date.now() - t1 < 8000);
 check("an invalid range falls back to 7d", J(await get("/api/p/alpha/analyze?range=../x")).range === "7d");
+
+console.log("agents:");
+const rf = () => fs.readFileSync(path.join(pa, ".agents", "room.env"), "utf8");
+check("the OpenCode model list comes from `opencode models`", J(await get("/api/opencode-models")).models.join() === "openai/gpt-6.2-sol,openai/gpt-6.2-astra,opencode-go/glm-5.3,bad/fail");
+check("the agent roles are listed with engine and model", J(await get("/api/p/alpha/agents")).roles.map((r) => r.key).join() === "PLAN,FINISH,ASK,MANAGER");
+let r1 = J(await send("POST", "/api/p/alpha/agents", { changes: { FINISH_ENGINE: "opencode", FINISH_MODEL: "openai/gpt-6.2-sol" } }));
+check("changing a role to OpenCode saves engine and model", r1.ok === true && rf().includes('FINISH_ENGINE="opencode"') && rf().includes('FINISH_MODEL="openai/gpt-6.2-sol"'));
+r1 = J(await send("POST", "/api/p/alpha/agents", { changes: { ASK_ENGINE: "opencode", ASK_MODEL: "openai/not-a-model" } }));
+check("a model OpenCode does not list is refused (a typo would silently fall back to Claude)", r1.ok === false && /opencode models/.test(r1.error) && !rf().includes("ASK_MODEL"));
+check("a Claude model is not checked against the OpenCode list", J(await send("POST", "/api/p/alpha/agents", { changes: { PLAN_CLAUDE_MODEL: "opus" } })).ok === true);
+check("a request with no changes object is refused", (await send("POST", "/api/p/alpha/agents", {})).status === 400);
+r1 = J(await send("POST", "/api/p/alpha/agents/preset", { preset: "openai-techlead", model: "openai/gpt-6.2-astra", until: "2099-01-01" }));
+check("a preset sets the roles, the model and the expiry date", r1.ok === true && rf().includes('PLAN_ENGINE="opencode"') && rf().includes('ENGINES_UNTIL="2099-01-01"') && rf().includes('ASK_MODEL="openai/gpt-6.2-astra"'));
+check("a preset with an unknown model is refused", J(await send("POST", "/api/p/alpha/agents/preset", { preset: "openai-all", model: "nope/x" })).ok === false);
+r1 = J(await send("POST", "/api/p/alpha/agents/preset", { preset: "claude" }));
+check("back to Claude Code in one request", r1.ok === true && !rf().includes('PLAN_ENGINE="opencode"') && rf().includes('ENGINES_UNTIL=""'));
+fs.writeFileSync(path.join(pa, ".agents", "config.sh"), 'MODELS=(\n  "opencode-go/glm-5.3"   # [dễ]\n  "opencode-go/glm-5.3"   # [vừa]\n  "opencode-go/glm-5.3"   # [khó]\n)\nMEDIUM_RULES=()\n');
+r1 = J(await send("POST", "/api/p/alpha/agents/dev", { models: ["openai/gpt-6.2-sol", "openai/gpt-6.2-sol", "openai/gpt-6.2-astra"], rules: [{ prefix: "client/", model: "openai/gpt-6.2-sol" }] }));
+check("Dev models and rules are written to config.sh", r1.ok === true && fs.readFileSync(path.join(pa, ".agents", "config.sh"), "utf8").includes('"client/=openai/gpt-6.2-sol"'));
+check("Dev with an unknown model is refused", J(await send("POST", "/api/p/alpha/agents/dev", { models: ["zzz/q", "openai/gpt-6.2-sol", "openai/gpt-6.2-sol"], rules: [] })).ok === false);
+const tr = J(await send("POST", "/api/p/alpha/agents/test", { model: "openai/gpt-6.2-sol" }));
+check("the model test reports the reply, time and tokens", tr.ok === true && tr.reply === "xong" && tr.tokens === 11 && typeof tr.ms === "number");
+check("a failing model is reported with its reason, not as a crash", J(await send("POST", "/api/p/alpha/agents/test", { model: "bad/fail" })).ok === false && /ProviderAuthError/.test(J(await send("POST", "/api/p/alpha/agents/test", { model: "bad/fail" })).error));
+check("testing a model that is not listed is refused (no arbitrary command)", J(await send("POST", "/api/p/alpha/agents/test", { model: "x; rm -rf /" })).ok === false);
+check("agent changes need the same CSRF header as every change", (await raw({ method: "POST", path: "/api/p/alpha/agents", headers: { ...H, "content-type": "application/json" } }, JSON.stringify({ changes: { FINISH_ENGINE: "claude" } }))).status === 403);
 
 console.log("memory:");
 const enc = pa.replace(/[^A-Za-z0-9]/g, "-"); const memDir = path.join(T, "home", ".claude", "projects", enc, "memory");

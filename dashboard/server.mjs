@@ -313,6 +313,23 @@ async function streamLog(req, res, project, key, q) {
   sse.onClose(() => { closed = true; unsub(); clearInterval(safety); });
 }
 
+// ---------- OpenCode models: what the dropdowns offer (`opencode models` lists the providers you connected) ----------
+let modelCache = { at: 0, models: [], error: "" };
+async function opencodeModels() {
+  if (Date.now() - modelCache.at < 60_000 && modelCache.models.length) return modelCache;
+  const r = await run("opencode", ["models"], { timeout: 20_000, cwd: os.tmpdir() });
+  const models = r.stdout.split("\n").map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter((l) => /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:\/-]+$/.test(l));
+  modelCache = { at: Date.now(), models, error: models.length ? "" : (r.stderr || "opencode models không trả về gì").trim().slice(0, 200) };
+  return modelCache;
+}
+// every OpenCode model a request names must be one the user's OpenCode really lists (a typo would make the daemon fall back to Claude)
+async function checkModels(list) {
+  const c = await opencodeModels();
+  if (!c.models.length) return "";   // catalog unavailable: let the daemon's own fallback handle it
+  const bad = list.filter((m) => m && !c.models.includes(m));
+  return bad.length ? `model không có trong \`opencode models\`: ${bad.join(", ")}` : "";
+}
+
 // ---------- analyze: long polling ----------
 const analyzeCache = new Map();
 async function analyzeOf(project, range) {
@@ -365,6 +382,10 @@ async function api(req, res, url) {
     sse.send("hello", { t: Date.now() });
     sse.onClose(globalSubscribe(() => sse.send("projects", { t: Date.now() })));
     return;
+  }
+  if (url.pathname === "/api/opencode-models" && method === "GET") {
+    const c = await opencodeModels();
+    return json(res, 200, { models: c.models, error: c.error });
   }
   if (url.pathname === "/api/projects" && method === "GET") {
     const all = rooms();
@@ -427,6 +448,38 @@ async function api(req, res, url) {
       }
       if (sub === "plans" && method === "GET") return json(res, 200, await py(project, ["plans"]));
       if ((s = sub.match(/^plans\/(\d{8}-\d{6})$/)) && method === "GET") return json(res, 200, await py(project, ["plan-item", s[1]]));
+      if (sub === "agents" && method === "GET") return json(res, 200, await py(project, ["agents"]));
+      if (sub === "agents" && method === "POST") {
+        const b = await bodyOf(req);
+        if (!b.changes || typeof b.changes !== "object") return fail(res, 400, "thiếu thay đổi");
+        const err = await checkModels(Object.entries(b.changes).filter(([k]) => /_MODEL$/.test(k) && !/CLAUDE_MODEL$/.test(k) && !/^MODEL_/.test(k)).map(([, v]) => String(v)));
+        if (err) return json(res, 200, { ok: false, error: err });
+        return json(res, 200, await py(project, ["agents-set"], JSON.stringify(b.changes)));
+      }
+      if (sub === "agents/preset" && method === "POST") {
+        const b = await bodyOf(req);
+        const err = await checkModels([String(b.model || "")]);
+        if (err) return json(res, 200, { ok: false, error: err });
+        return json(res, 200, await py(project, ["agents-preset", String(b.preset || ""), String(b.model || ""), String(b.until || "")]));
+      }
+      if (sub === "agents/dev" && method === "POST") {
+        const b = await bodyOf(req);
+        const err = await checkModels([...(b.models || []), ...(b.rules || []).map((r) => r.model)].map(String));
+        if (err) return json(res, 200, { ok: false, error: err });
+        return json(res, 200, await py(project, ["dev-set"], JSON.stringify({ models: b.models, rules: b.rules })));
+      }
+      if (sub === "agents/test" && method === "POST") {   // a one-word question to a model: is it connected and fast enough
+        const b = await bodyOf(req); const model = String(b.model || "");
+        const err = await checkModels([model]); if (err || !model) return json(res, 200, { ok: false, error: err || "thiếu model" });
+        const t0 = Date.now();
+        const r = await run("opencode", ["run", "--model", model, "--format", "json", "Trả lời đúng một từ: xong"], { timeout: 70_000, cwd: os.tmpdir() });
+        const text = r.stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+        const reply = text.filter((e) => e.type === "text").map((e) => e.part?.text || "").join("").trim();
+        const tok = text.filter((e) => e.type === "step_finish").reduce((a, e) => a + (e.part?.tokens?.input || 0) + (e.part?.tokens?.output || 0), 0);
+        const errEv = text.find((e) => e.type === "error");
+        if (r.code !== 0 || errEv || !reply) return json(res, 200, { ok: false, ms: Date.now() - t0, error: errEv ? JSON.stringify(errEv.error).slice(0, 200) : (r.code === 143 || r.code === 124 ? "quá 70 giây không trả lời" : (r.stderr || "không có phản hồi").trim().slice(0, 200)) });
+        return json(res, 200, { ok: true, ms: Date.now() - t0, reply: reply.slice(0, 80), tokens: tok });
+      }
       if (sub === "config" && method === "GET") return json(res, 200, await py(project, ["config"]));
       if (sub === "config" && method === "POST") {
         const b = await bodyOf(req);

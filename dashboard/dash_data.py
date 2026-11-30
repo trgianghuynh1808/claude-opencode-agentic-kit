@@ -9,6 +9,10 @@ Run with the PROJECT ROOT as the working directory (the server does that):
   dash_data.py config-set <key> <value>    change one setting (validated)
   dash_data.py config-sh                   .agents/config.sh as text
   dash_data.py config-sh-write             new .agents/config.sh on stdin (bash -n checked, old one saved)
+  dash_data.py agents                      the agent roles (engine, model per engine), expiry date, Dev models, usage of the last 7 days
+  dash_data.py agents-set                  JSON {KEY: value} on stdin: change several agent settings at once (validated first)
+  dash_data.py agents-preset <name> [model] [until]   claude | openai-plan | openai-techlead | openai-all
+  dash_data.py dev-set                     JSON {models:[3], rules:[{prefix,model}]} on stdin: Dev models in .agents/config.sh
   dash_data.py readiness                   can `kit upgrade` run now, and why not
   dash_data.py logs                        the log files of the room (size, age) that exist
   dash_data.py logfile <key> <tail_bytes> <etag> <query> <only_errors 0|1> <pretty 0|1>   the end of one log, filtered
@@ -564,10 +568,6 @@ CONFIG_SCHEMA = [
     ("KEEP_SHIPPED", "Giữ task đã ship", "Chạy việc", "int", [0, 50], "5", "Số task đã ship giữ lại trên board sau /ship"),
     ("COMMIT_LINKS", "Link commit trên Telegram", "Chạy việc", "bool", None, "true", "Daemon push nhánh task lên GitHub để báo cáo có link commit"),
     ("CHAT_WITH_CLAUDE", "Claude trả lời tin thường", "Chạy việc", "bool", None, "false", "Bật thì tin không có lệnh được Claude trả lời (tốn quota)"),
-    ("PLAN_ENGINE", "Ai lên plan", "Model", "enum", ["claude", "opencode"], "claude", "opencode = OpenCode với PLAN_MODEL (đỡ quota Claude); verify, review, merge vẫn là Claude"),
-    ("PLAN_MODEL", "Model lên plan", "Model", "model", None, "", "Dạng provider/model, xem `opencode models`. Ví dụ openai/gpt-6.2-sol"),
-    ("MODEL_TECHLEAD", "Model Tech Lead (Claude)", "Model", "model", None, "", "haiku, sonnet, opus hoặc id đầy đủ; trống = mặc định của claude"),
-    ("MODEL_MANAGER", "Model Manager (Claude)", "Model", "model", None, "", "Chỉ dùng khi Manager phải gọi Claude (AUTO_SPLIT=claude, chat)"),
     ("MAX_TURNS_TECHLEAD", "Số lượt tối đa của Tech Lead", "Giới hạn", "int", [10, 400], "150", "Chặn một lần chạy lạc đốt quota"),
     ("MAX_TURNS_MANAGER", "Số lượt tối đa của Manager", "Giới hạn", "int", [1, 200], "20", ""),
     ("MAX_TURNS_PLAN", "Số lượt tối đa của /plan", "Giới hạn", "int", [5, 200], "40", "Câu hỏi /plan chỉ đọc repo"),
@@ -575,6 +575,29 @@ CONFIG_SCHEMA = [
     ("KEEP_AWAKE", "Giữ máy thức", "Máy", "bool", None, "true", "Bọc manager và watcher bằng caffeinate (macOS). Áp dụng khi khởi động lại phòng"),
     ("BATTERY_WARN", "Cảnh báo pin dưới (%)", "Máy", "int", [0, 100], "40", "Báo Telegram khi máy chạy bằng pin dưới ngưỡng này. 0 = tắt"),
 ]
+# The agent roles that can run on Claude Code or on OpenCode. Per role: <KEY>_ENGINE, <KEY>_MODEL (an OpenCode model, provider/model),
+# <KEY>_CLAUDE_MODEL (a Claude model, overrides MODEL_TECHLEAD / MODEL_MANAGER). The daemon reads them on every call (manager-loop.sh role_key).
+AGENT_ROLES = [
+    {"key": "PLAN", "agent": "Tech Lead", "title": "Lên plan", "claude_default": "MODEL_TECHLEAD", "readonly": False,
+     "desc": "Lên plan cho từng ticket, sửa plan theo góp ý của bạn, tách việc dài thành nhiều ticket"},
+    {"key": "FINISH", "agent": "Tech Lead", "title": "Verify, review, merge", "claude_default": "MODEL_TECHLEAD", "readonly": False,
+     "desc": "Kiểm tra việc Dev vừa làm (typecheck, test, mở trình duyệt), review diff, rồi squash merge vào staging"},
+    {"key": "ASK", "agent": "Tech Lead", "title": "Hỏi đáp /plan", "claude_default": "MODEL_TECHLEAD", "readonly": True,
+     "desc": "Đọc code để trả lời câu hỏi /plan của bạn. Chỉ đọc: không sửa file, không chạy lệnh"},
+    {"key": "MANAGER", "agent": "Manager", "title": "Các lượt AI của Manager", "claude_default": "MODEL_MANAGER", "readonly": True,
+     "desc": "Tổng hợp câu trả lời /plan và vài việc nhỏ khác. Phần còn lại của Manager là code thường, không tốn AI"},
+]
+for _r in AGENT_ROLES:
+    CONFIG_SCHEMA.append((f"{_r['key']}_ENGINE", f"{_r['title']}: phương thức", "Agents", "enum", ["claude", "opencode"], "claude", "claude = Claude Code · opencode = OpenCode với model bên dưới"))
+    CONFIG_SCHEMA.append((f"{_r['key']}_MODEL", f"{_r['title']}: model OpenCode", "Agents", "model", None, "", "provider/model, xem `opencode models`"))
+    CONFIG_SCHEMA.append((f"{_r['key']}_CLAUDE_MODEL", f"{_r['title']}: model Claude", "Agents", "model", None, "", "haiku, sonnet, opus hoặc id đầy đủ; trống = theo model mặc định của Tech Lead/Manager"))
+CONFIG_SCHEMA += [
+    ("MODEL_TECHLEAD", "Model Claude mặc định của Tech Lead", "Agents", "model", None, "", "Dùng cho các vai Tech Lead chưa chọn model Claude riêng; trống = mặc định của claude"),
+    ("MODEL_MANAGER", "Model Claude mặc định của Manager", "Agents", "model", None, "", "Dùng cho các lượt AI của Manager"),
+    ("ENGINES_UNTIL", "Dùng OpenAI đến ngày", "Agents", "date", None, "", "YYYY-MM-DD. Sau ngày này mọi vai tự quay về Claude Code (gói OpenAI có hạn). Trống = không giới hạn"),
+]
+AGENT_KEYS = {c[0] for c in CONFIG_SCHEMA if c[2] == "Agents"}
+CLAUDE_MODELS = ["", "haiku", "sonnet", "opus"]
 READONLY_KEYS = ["PROJECT_NAME", "TELEGRAM_TOPIC_ID", "APP_PORT", "PLAYWRIGHT_BASE_URL", "STAGING_BRANCH", "MAIN_BRANCH", "AUTO_MODE"]
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
 
@@ -589,26 +612,37 @@ def cmd_config():
             "kit_version": read(f"{AG}/kit-version").strip()}
 
 
+def normalize(spec, value):
+    """(ok, value): the value as it is stored in room.env, or not ok when it is not valid for the setting."""
+    _, label, _, kind, opt, default, _ = spec
+    value = str(value).strip()
+    if kind == "bool":
+        v = {"true": "true", "on": "true", "false": "false", "off": "false"}.get(value.lower())
+        return (v is not None), v
+    if kind == "enum":
+        return (value.lower() in opt), value.lower()
+    if kind == "int":
+        return (bool(re.fullmatch(r"\d+", value)) and opt[0] <= int(value) <= opt[1]), value
+    if kind == "model":
+        return (value == "" or bool(MODEL_RE.fullmatch(value))), value
+    if kind == "date":
+        try:
+            if value:
+                datetime.strptime(value, "%Y-%m-%d")
+            return True, value
+        except ValueError:
+            return False, value
+    return True, value
+
+
 def cmd_config_set(key, value):
     spec = next((c for c in CONFIG_SCHEMA if c[0] == key), None)
     if not spec:
         return {"ok": False, "error": f"{key} không sửa được từ dashboard"}
-    _, label, _, kind, opt, default, _ = spec
-    value = value.strip()
-    if kind == "bool":
-        words = {"true": "true", "on": "true", "false": "false", "off": "false"}
-        value = words.get(value.lower(), "")
-    elif kind == "enum":
-        value = value.lower() if value.lower() in opt else ""
-    elif kind == "int":
-        value = value if re.fullmatch(r"\d+", value) and opt[0] <= int(value) <= opt[1] else ""
-    elif kind == "model":
-        value = value if value == "" or MODEL_RE.fullmatch(value) else None
-        if value is None:
-            return {"ok": False, "error": f"giá trị không hợp lệ cho {label}"}
-    if value == "" and kind in ("bool", "enum", "int"):
-        return {"ok": False, "error": f"giá trị không hợp lệ cho {label}"}
-    before = ro.read_env().get(key, default)
+    ok, value = normalize(spec, value)
+    if not ok:
+        return {"ok": False, "error": f"giá trị không hợp lệ cho {spec[1]}"}
+    before = ro.read_env().get(key, spec[5])
     ro.set_env(key, value)
     lines = ro.read_board()
     ro.log_line(lines, f"dashboard: {key} {before or '(trống)'} → {value or '(trống)'}.")
@@ -644,6 +678,226 @@ def cmd_config_sh_write(new_text):
 
 
 # ---------- can the room be upgraded now ----------
+# ---------- agents: which method (Claude Code / OpenCode) and which model each role runs on ----------
+def role_of_usage(row):
+    label = str(row.get("label", ""))
+    if row.get("role") == "manager":
+        return "MANAGER"
+    if "plan: tìm hiểu" in label:
+        return "ASK"
+    if "lên plan" in label or "sửa plan" in label or "tách task" in label:
+        return "PLAN"
+    if "verify" in label:
+        return "FINISH"
+    return ""
+
+
+def usage_by_role(days=7):
+    since = datetime.now().timestamp() - days * 86400
+    out = {r["key"]: {"claude": 0, "opencode": 0, "tokens": 0, "cost": 0.0} for r in AGENT_ROLES}
+    for line in read(f"{AG}/logs/usage.log").splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        k = role_of_usage(r)
+        if k not in out or epoch(r.get("ts", "")) < since:
+            continue
+        out[k]["opencode" if r.get("engine") == "opencode" else "claude"] += 1
+        out[k]["tokens"] += int(r.get("input") or 0) + int(r.get("output") or 0)
+        out[k]["cost"] += float(r.get("cost_usd") or 0)
+    for v in out.values():
+        v["cost"] = round(v["cost"], 2)
+    return out
+
+
+def array_span(text, name):
+    """(start, end) of `NAME=( ... )` in a bash file, `end` just after the closing paren; comments and quotes are skipped."""
+    m = re.search(rf"^{name}=\(", text, re.M)
+    if not m:
+        return None
+    i, depth, inq = m.end(), 1, False
+    while i < len(text) and depth:
+        c = text[i]
+        if c == '"' and text[i - 1] != "\\":
+            inq = not inq
+        elif not inq:
+            if c == "#":
+                nl = text.find("\n", i)
+                i = len(text) if nl < 0 else nl
+                continue
+            depth += (c == "(") - (c == ")")
+        i += 1
+    return (m.start(), i) if not depth else None
+
+
+def parse_dev():
+    text = read(f"{AG}/config.sh")
+    out = {"exists": bool(text), "models": [], "rules": [], "labels": ["dễ", "vừa", "khó"],
+           "verify_agent": (re.search(r'^DEFAULT_VERIFY_AGENT="([^"]*)"', text, re.M) or [None, ""])[1],
+           "verify_model": (re.search(r'^DEFAULT_VERIFY_MODEL="([^"]*)"', text, re.M) or [None, ""])[1]}
+    sp = array_span(text, "MODELS")
+    if sp:
+        out["models"] = re.findall(r'"([^"]*)"', re.sub(r"#[^\n]*", "", text[sp[0]:sp[1]]))
+    sp = array_span(text, "MEDIUM_RULES")
+    if sp:
+        for e in re.findall(r'"([^"]*)"', re.sub(r"#[^\n]*", "", text[sp[0]:sp[1]])):
+            if "=" in e:
+                pre, mod = e.split("=", 1)
+                out["rules"].append({"prefix": pre, "model": mod})
+    return out
+
+
+def cmd_dev_set(payload):
+    text = read(f"{AG}/config.sh")
+    if not text:
+        return {"ok": False, "error": "project chưa có .agents/config.sh"}
+    models = payload.get("models")
+    rules = payload.get("rules")
+    if models is not None:
+        if len(models) != 3 or any(not MODEL_RE.fullmatch(str(m)) for m in models):
+            return {"ok": False, "error": "cần đúng 3 model (dễ, vừa, khó), mỗi cái dạng provider/model"}
+        sp = array_span(text, "MODELS")
+        if not sp:
+            return {"ok": False, "error": "không thấy khối MODELS trong config.sh"}
+        idx, lines = 0, []
+        for line in text[sp[0]:sp[1]].split("\n"):
+            m = re.match(r'^(\s*)"[^"]*"(.*)$', line)
+            if m and idx < 3:
+                line = f'{m.group(1)}"{models[idx]}"{m.group(2)}'
+                idx += 1
+            lines.append(line)
+        if idx != 3:
+            return {"ok": False, "error": "khối MODELS không có đủ 3 dòng model để sửa"}
+        text = text[:sp[0]] + "\n".join(lines) + text[sp[1]:]
+    if rules is not None:
+        clean = []
+        for r in rules:
+            pre, mod = str(r.get("prefix", "")).strip(), str(r.get("model", "")).strip()
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,60}", pre) or not MODEL_RE.fullmatch(mod):
+                return {"ok": False, "error": f"quy tắc không hợp lệ: {pre!r} → {mod!r}"}
+            clean.append((pre, mod))
+        sp = array_span(text, "MEDIUM_RULES")
+        comments = {}
+        if sp:
+            for line in text[sp[0]:sp[1]].split("\n"):
+                m = re.match(r'^\s*"([^"=]*)=[^"]*"\s*(#.*)$', line)
+                if m:
+                    comments[m.group(1)] = m.group(2)
+        body = "".join(('  ' + f'"{p_}={m_}"').ljust(48) + (comments.get(p_, "") and "  " + comments[p_]) + "\n" for p_, m_ in clean)
+        block = "MEDIUM_RULES=(\n" + body + ")" if clean else "MEDIUM_RULES=()"
+        if sp:
+            text = text[:sp[0]] + block + text[sp[1]:]
+        else:
+            sm = array_span(text, "MODELS")
+            at = sm[1] if sm else len(text)
+            text = text[:at] + "\n\n" + block + text[at:]
+    return cmd_config_sh_write(text)
+
+
+def cmd_agents():
+    env = ro.read_env()
+    until = env.get("ENGINES_UNTIL", "")
+    today = datetime.now().date()
+    expired = False
+    days_left = None
+    try:
+        if until:
+            d = datetime.strptime(until, "%Y-%m-%d").date()
+            expired, days_left = today > d, (d - today).days
+    except ValueError:
+        pass
+    usage = usage_by_role()
+    roles = []
+    for r in AGENT_ROLES:
+        k = r["key"]
+        eng, oc, cm = env.get(f"{k}_ENGINE", "claude"), env.get(f"{k}_MODEL", ""), env.get(f"{k}_CLAUDE_MODEL", "")
+        cdef = env.get(r["claude_default"], "")
+        runs = "opencode" if (eng == "opencode" and oc and not expired) else "claude"
+        roles.append({**{x: r[x] for x in ("key", "agent", "title", "desc", "readonly")}, "engine": eng, "opencode_model": oc, "claude_model": cm,
+                      "claude_default": cdef, "runs_on": runs, "runs_model": oc if runs == "opencode" else (cm or cdef or "mặc định của claude"),
+                      "usage_7d": usage[k]})
+    # the daemon of a room that has not been upgraded only knows the plan switch: the other roles would be set but never used
+    loop = read("scripts/manager-loop.sh")
+    supports_all = "role_key()" in loop
+    return {"roles": roles, "until": until, "expired": expired, "days_left": days_left, "today": today.isoformat(), "claude_models": CLAUDE_MODELS,
+            "daemon_supports_all_roles": supports_all, "kit_version": read(f"{AG}/kit-version").strip(),
+            "dev": parse_dev(), "plan_approval": env.get("PLAN_APPROVAL", "auto")}
+
+
+def cmd_agents_set(changes):
+    spec = {c[0]: c for c in CONFIG_SCHEMA if c[0] in AGENT_KEYS}
+    env = ro.read_env()
+    clean, bad = {}, []
+    for k, v in changes.items():
+        if k not in spec:
+            bad.append(k)
+            continue
+        ok, nv = normalize(spec[k], v)
+        if not ok:
+            bad.append(k)
+        else:
+            clean[k] = nv
+    if bad:
+        return {"ok": False, "error": "không hợp lệ: " + ", ".join(bad), "bad": bad}
+    merged = {**env, **clean}
+    for r in AGENT_ROLES:   # a role on OpenCode needs an OpenCode model, or the daemon would quietly stay on Claude
+        k = r["key"]
+        if merged.get(f"{k}_ENGINE") == "opencode" and not merged.get(f"{k}_MODEL"):
+            return {"ok": False, "error": f"{r['title']}: chọn model OpenCode trước khi chuyển sang OpenCode", "bad": [f"{k}_MODEL"]}
+    done = {}
+    for k, v in clean.items():
+        before = env.get(k, spec[k][5])
+        if before != v:
+            ro.set_env(k, v)
+            done[k] = [before, v]
+    if done:
+        lines = ro.read_board()
+        ro.log_line(lines, "dashboard: agents: " + "; ".join(f"{k} {b or '(trống)'} → {a or '(trống)'}" for k, (b, a) in done.items()) + ".")
+        ro.write_board(lines)
+    return {"ok": True, "changed": done}
+
+
+PRESETS = {
+    "claude": ("Tất cả agent chạy bằng Claude Code", []),
+    "openai-plan": ("Chỉ việc lên plan chạy bằng OpenAI (OpenCode)", ["PLAN"]),
+    "openai-techlead": ("Tech Lead chạy bằng OpenAI: lên plan, verify/review/merge và hỏi đáp /plan", ["PLAN", "FINISH", "ASK"]),
+    "openai-all": ("Mọi agent chạy bằng OpenAI, kể cả các lượt AI của Manager", ["PLAN", "FINISH", "ASK", "MANAGER"]),
+}
+
+
+def cmd_agents_preset(name, model="", until=""):
+    if name not in PRESETS:
+        return {"ok": False, "error": "preset không có"}
+    text, on = PRESETS[name]
+    env = ro.read_env()
+    ch = {}
+    for r in AGENT_ROLES:
+        k = r["key"]
+        ch[f"{k}_ENGINE"] = "opencode" if k in on else "claude"
+        if k in on:
+            m = model or env.get(f"{k}_MODEL") or env.get("PLAN_MODEL", "")
+            if not m:
+                return {"ok": False, "error": "chọn một model OpenAI cho preset này"}
+            ch[f"{k}_MODEL"] = m
+    if on:
+        if until:
+            try:
+                if datetime.strptime(until, "%Y-%m-%d").date() < datetime.now().date():
+                    return {"ok": False, "error": "ngày hết hạn đã qua"}
+            except ValueError:
+                return {"ok": False, "error": "ngày hết hạn phải dạng YYYY-MM-DD"}
+        ch["ENGINES_UNTIL"] = until
+    else:
+        ch["ENGINES_UNTIL"] = ""   # back on Claude: there is nothing left to expire
+    r = cmd_agents_set(ch)
+    if r.get("ok"):
+        r["summary"] = text + (f", đến hết ngày {until}" if on and until else "")
+    return r
+
+
 def cmd_readiness():
     env = ro.read_env()
     lines = ro.read_board()
@@ -815,6 +1069,14 @@ def main(argv):
         out = cmd_config_sh()
     elif c == "config-sh-write":
         out = cmd_config_sh_write(sys.stdin.read())
+    elif c == "agents":
+        out = cmd_agents()
+    elif c == "agents-set":
+        out = cmd_agents_set(json.loads(sys.stdin.read() or "{}"))
+    elif c == "agents-preset":
+        out = cmd_agents_preset(a[0], a[1] if len(a) > 1 else "", a[2] if len(a) > 2 else "")
+    elif c == "dev-set":
+        out = cmd_dev_set(json.loads(sys.stdin.read() or "{}"))
     elif c == "readiness":
         out = cmd_readiness()
     elif c == "logs":

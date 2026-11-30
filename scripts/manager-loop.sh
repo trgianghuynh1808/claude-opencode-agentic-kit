@@ -17,8 +17,8 @@
 #   POLL (giây, mặc định 3) · CLAUDE_FLAGS (mặc định --dangerously-skip-permissions)
 #   MODEL_MANAGER, MODEL_TECHLEAD (alias haiku|sonnet|opus hoặc id; trống = mặc định của claude)
 #   MAX_TURNS_MANAGER (20), MAX_TURNS_TECHLEAD (150), MAX_TURNS_PLAN (40)
-#   PLAN_TIMEOUT (600 giây: OpenCode lên plan quá hạn thì bị dừng và rơi về Claude)
-#   PLAN_ENGINE (claude|opencode) · PLAN_MODEL (provider/model): opencode = OpenCode lên/sửa plan, lỗi thì rơi về Claude. Đổi nhanh: /config plan_engine opencode
+#   PLAN_/FINISH_/ASK_/MANAGER_ + ENGINE (claude|opencode) · MODEL (provider/model của OpenCode) · CLAUDE_MODEL: phương thức và model từng vai (xem role_key);
+#   OpenCode lỗi hoặc quá hạn (PLAN_TIMEOUT 600 · FINISH_TIMEOUT 3600 · MANAGER_TIMEOUT 300 giây) thì rơi về Claude. ENGINES_UNTIL=YYYY-MM-DD: qua ngày đó về Claude.
 
 set -uo pipefail
 
@@ -115,6 +115,33 @@ report_progress() {   # slug [--flush] — báo tiến độ (bước, test, ver
   python3 "$OPS" progress "$@" >/dev/null 2>>"$LOGDIR/ops.log" || true
 }
 
+# Phương thức của từng vai: Claude Code hay OpenCode. Mỗi vai có ba khóa trong room.env:
+#   <KEY>_ENGINE=claude|opencode · <KEY>_MODEL=<provider/model của OpenCode> · <KEY>_CLAUDE_MODEL=<model của Claude, ghi đè MODEL_TECHLEAD / MODEL_MANAGER>
+# KEY = PLAN (lên/sửa plan, tách việc) · FINISH (verify, review, merge) · ASK (/plan hỏi đáp) · MANAGER (các lượt AI của Manager)
+# ENGINES_UNTIL=YYYY-MM-DD: sau ngày đó mọi vai về Claude Code (gói OpenAI một tháng), báo Telegram một lần. Trang Agents của dashboard sửa các khóa này.
+role_key() { # vai nhãn -> PLAN|FINISH|ASK|MANAGER (rỗng = vai không có công tắc)
+  if [[ "$1" == manager ]]; then echo MANAGER; return; fi
+  case "$2" in
+    *"plan: tìm hiểu"*) echo ASK ;;
+    *"lên plan"*|*"sửa plan"*|*"tách task"*) echo PLAN ;;
+    *verify*) echo FINISH ;;
+  esac
+}
+# Chạy một lệnh với giới hạn thời gian. Hết giờ thì dừng CẢ NHÓM tiến trình: OpenCode chạy npm, playwright, ... và nếu chỉ dừng opencode thì các tiến trình
+# con vẫn giữ ống đọc kết quả, daemon đứng chờ tiếp. Mã thoát 142 khi quá hạn.
+with_timeout() { # giây lệnh...
+  perl -e 'use POSIX; my $t = shift; my $pid = fork(); if (!$pid) { setpgrp(0, 0); exec @ARGV or exit 127; } $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 1; kill "KILL", -$pid; waitpid($pid, 0); exit 142; }; alarm $t; waitpid($pid, 0); exit($? >> 8);' "$@"
+}
+engines_expired() {
+  [[ -n "${ENGINES_UNTIL:-}" ]] && [[ "$(date +%F)" > "$ENGINES_UNTIL" ]] || return 1
+  if [[ ! -f "$AG/notices/engines-expired-$ENGINES_UNTIL" ]]; then
+    mkdir -p "$AG/notices"; : > "$AG/notices/engines-expired-$ENGINES_UNTIL"
+    say_user "Đã qua ngày hết hạn bạn đặt cho OpenAI (**$ENGINES_UNTIL**) 📅 Từ giờ mọi agent quay về **Claude Code**. Muốn dùng lại thì đổi phương thức ở trang Agents của dashboard." manager
+    log "📅 qua ENGINES_UNTIL=$ENGINES_UNTIL: mọi vai về Claude Code"
+  fi
+  return 0
+}
+
 # Biến tạm cho một lần gọi:  CUR_SLUG=<slug> báo tiến độ trong lúc Tech Lead làm việc · RC_TOOLS="Read,Grep,Glob" chỉ cho các công cụ này
 # (RC_TOOLS="" = không công cụ nào; khi đặt thì KHÔNG dùng CLAUDE_FLAGS) · RC_TURNS=<n> đổi giới hạn lượt · RC_QUIET=1 không gửi tin ▶/⚠ · kết quả để ở LAST_TEXT
 run_claude() { # vai(manager|techlead) prompt [nhãn]
@@ -122,6 +149,15 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   col="$(c_role "$role")"
   if [[ "$role" == techlead ]]; then model="$MODEL_TECHLEAD"; turns="$MAX_TURNS_TECHLEAD"; else model="$MODEL_MANAGER"; turns="$MAX_TURNS_MANAGER"; fi
   turns="${RC_TURNS:-$turns}"
+  local key eng_var mod_var cm_var engine=claude oc_model=""
+  key="$(role_key "$role" "$label")"
+  if [[ -n "$key" ]]; then
+    eng_var="${key}_ENGINE"; mod_var="${key}_MODEL"; cm_var="${key}_CLAUDE_MODEL"
+    [[ -n "${!cm_var:-}" ]] && model="${!cm_var}"
+    if [[ "${!eng_var:-claude}" == opencode && -n "${!mod_var:-}" ]] && ! engines_expired; then
+      if command -v opencode >/dev/null; then engine=opencode; oc_model="${!mod_var}"; else log "⚠ ${eng_var}=opencode nhưng chưa cài opencode, dùng Claude"; fi
+    fi
+  fi
   if [[ -z "${2//[[:space:]]/}" ]]; then
     log "⛔ ${role}: prompt rỗng (lỗi trong manager-loop.sh), không gọi claude: ${label}"
     say_user "Ối, mình gặp lỗi nội bộ 😵 prompt của **${role}** bị rỗng (${label}). Bạn báo người bảo trì kit giúp mình nhé." manager
@@ -135,15 +171,7 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   # CLAUDE_TOOLS in room.env overrides it; CLAUDE_TOOLS=default keeps all of Claude's tools.
   if [[ -z "${RC_TOOLS+x}" && "${CLAUDE_TOOLS:-Bash,Read,Write,Edit}" != default ]]; then args+=(--tools "${CLAUDE_TOOLS:-Bash,Read,Write,Edit}"); fi
 
-  # Công tắc plan: PLAN_ENGINE=opencode đưa lượt lên/sửa plan sang OpenCode (đỡ quota Claude). Verify/review/merge và /plan Q&A vẫn là Claude.
-  local engine=claude
-  if [[ "$role" == techlead && "$PLAN_ENGINE" == opencode && -n "$PLAN_MODEL" && -z "${RC_TOOLS+x}" ]]; then
-    case "$label" in *"lên plan"*|*"sửa plan"*|*"tách task"*) engine=opencode ;; esac
-  fi
-  if [[ "$engine" == opencode ]] && ! command -v opencode >/dev/null; then
-    log "⚠ PLAN_ENGINE=opencode nhưng chưa cài opencode, lên plan bằng Claude"; engine=claude
-  fi
-  log "▶ ${role}: ${label}${model:+ [$model]}$([[ "$engine" == opencode ]] && printf " [opencode %s]" "$PLAN_MODEL")"
+  log "▶ ${role}: ${label}${model:+ [$model]}$([[ "$engine" == opencode ]] && printf " [opencode %s]" "$oc_model")"
   if [[ "$role" == techlead && -z "${RC_QUIET:-}" ]]; then
     case "$label" in
       *"lên plan"*) say_user "Mình bắt đầu **lên plan** cho **${label%% *}** nha 📝" techlead ;;
@@ -173,14 +201,21 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   fi
   local used_model="$model"
   if [[ "$engine" == opencode ]]; then
-    # CLAUDE.md không tự nạp trong OpenCode (nó đọc AGENTS.md), nên nhắc đọc luật Tech Lead trước
-    raw="$(perl -e 'alarm shift; exec @ARGV' "${PLAN_TIMEOUT:-600}" opencode run --model "$PLAN_MODEL" --format json "Trước tiên đọc CLAUDE.md ở gốc project (mục Autopilot/AUTO_MODE và luật lên plan), rồi làm đúng việc dưới đây.
-
-$2" 2>>"$LOGDIR/$role.err")"; crc=$?
-    used_model="$PLAN_MODEL"
+    # CLAUDE.md không tự nạp trong OpenCode (nó đọc AGENTS.md), nên nhắc đọc luật của vai trước
+    local pre="" tmo envp=()
+    case "$key" in
+      PLAN)   pre="Trước tiên đọc CLAUDE.md ở gốc project (mục Autopilot/AUTO_MODE và luật lên plan), rồi làm đúng việc dưới đây." ;;
+      FINISH) pre="Trước tiên đọc CLAUDE.md ở gốc project (mục Autopilot/AUTO_MODE: luật verify, review và merge), rồi làm đúng việc dưới đây." ;;
+    esac
+    case "$key" in FINISH) tmo="${FINISH_TIMEOUT:-3600}" ;; MANAGER) tmo="${MANAGER_TIMEOUT:-300}" ;; *) tmo="${PLAN_TIMEOUT:-600}" ;; esac
+    # Chế độ chỉ đọc (/plan, Manager không công cụ): OpenCode không có cờ --tools, nên tắt quyền ghi và chạy lệnh
+    [[ -n "${RC_TOOLS+x}" ]] && envp=(env 'OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}')
+    local full="$2"; [[ -n "$pre" ]] && full="$pre"$'\n\n'"$2"
+    raw="$(with_timeout "$tmo" ${envp[@]+"${envp[@]}"} opencode run --model "$oc_model" --format json "$full" 2>>"$LOGDIR/$role.err")"; crc=$?
+    used_model="$oc_model"
     text="$(printf '%s' "$raw" | python3 "$OPS" opencode-result "$role" "$label" "$used_model")"; prc=$?
     if (( crc != 0 || prc != 0 )); then
-      log "⚠ OpenCode lên plan lỗi (mã $crc/$prc): ${text:0:200}. Rơi về Claude cho lượt này"
+      log "⚠ OpenCode ($key) lỗi (mã $crc/$prc): ${text:0:200}. Rơi về Claude cho lượt này"
       engine=claude
     fi
   fi

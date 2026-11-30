@@ -79,6 +79,20 @@ The windows (plan, code, verify) are rebuilt from `manager.log` (`▶`/`✔` lin
 
 The terminal shows the end of the file (100 KB to 4 MB, cut on a line boundary), then streams new lines as they are written, with a **filter** (text or regex, case-insensitive; a broken regex is treated as plain text), **chỉ lỗi / cảnh báo** (lines with ⚠ ⛔ ✘ lỗi fail error Traceback …), follow / wrap / copy, and **⬇ tải** for the whole file. These are the room's logs; the per-ticket slices are in the ticket detail.
 
+**Agents.** Which method and which model each agent runs on, as dropdowns, saved the moment you change them (no restart: the daemon reads them on every call).
+
+| Role | What it covers | Read-only |
+|---|---|---|
+| Tech Lead · Lên plan | plan, plan revisions, splitting a long request | no |
+| Tech Lead · Verify, review, merge | typecheck, tests, browser check, review, squash merge | no |
+| Tech Lead · Hỏi đáp /plan | answering `/plan` questions | yes |
+| Manager · lượt AI | the summary of a `/plan` answer and a few small calls (the rest of the Manager is plain code) | yes |
+| Dev | OpenCode writing the code: model per difficulty `[dễ] [vừa] [khó]` and per folder rules for `[vừa]` (saved into `.agents/config.sh`, comments kept) | n/a |
+
+Per role: **Phương thức** (Claude Code or OpenCode) and **Model**, whose list depends on the method: Claude → `mặc định | haiku | sonnet | opus`; OpenCode → every model `opencode models` lists, grouped by provider with `openai` first. The other method's model is kept, so switching back needs no re-selection. Each card shows what the role *really* runs on, and the last 7 days (calls per engine, tokens, Claude cost). **Thử model** sends a one-word question to the chosen OpenCode model (is it connected, how fast).
+
+**One-click presets** for the case of a limited OpenAI plan: *Quay lại Claude Code* (everything on Claude, expiry cleared, OpenCode models kept for next time), *OpenAI: chỉ lên plan*, *OpenAI: cả Tech Lead* (plan + verify/review/merge + `/plan`; the biggest drop in Claude quota), *OpenAI: tất cả*. The OpenAI presets ask for the model and an **expiry date** (default: 30 days). After that date every role **goes back to Claude Code by itself**, the Manager tells you once on Telegram, and the page says so. Safety: a role set to OpenCode with no model is refused; an OpenCode model that `opencode models` does not list is refused (a typo would only make the daemon fall back to Claude); if OpenCode fails or stays silent (plan 10 min, verify 60 min, Manager 5 min) that call runs on Claude. Read-only roles stay read-only on OpenCode (edit and bash are denied). A room that has not been upgraded only knows the plan switch: the page warns, because the other settings would be saved but not used. Settings are stored in `.agents/room.env` (`PLAN_|FINISH_|ASK_|MANAGER_` + `ENGINE`, `MODEL`, `CLAUDE_MODEL`; `ENGINES_UNTIL`), see `docs/operations.md`.
+
 **Analyze.** The criteria below, computed from the logs the rooms already write, as charts, with a range filter above everything (24 h, 7 d, 30 d, all). Each chart has a table twin (**⊞ bảng**), a tooltip on every mark, and no chart mixes two scales. At the top: the merged-tickets hero, KPI tiles, and plain-language **insights** built from the numbers (the longest ticket, silent gaps, the plan-engine comparison, where the Claude cost goes, the slowest Dev model, tool-heavy plans).
 
 | Criterion | What it measures | From |
@@ -115,4 +129,4 @@ dashboard/
 └── data/           # git-ignored: default project, memory backups
 ```
 
-Tests: `tools/test-dashboard-analyze.py` (every criterion on synthetic logs with known answers), `tools/test-dashboard-data.py` (data layer, logs and filters, /plan questions, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, the push events, log streaming, long polling, logs and download, plan routes, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.
+Tests: `tools/test-agent-engines.sh` (the daemon's per-role engine choice, expiry and fallback), `tools/test-dashboard-agents.py`, `tools/test-dashboard-analyze.py` (every criterion on synthetic logs with known answers), `tools/test-dashboard-data.py` (data layer, logs and filters, /plan questions, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, the push events, log streaming, long polling, logs and download, plan routes, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.
