@@ -46,6 +46,8 @@ claude-opencode-agentic-kit/
 │   ├── test-check-plan-env.py      # the plan check blocks real .env edits, not plans that only mention .env
 │   ├── test-leftover-report.py     # leftover step report: only sections with content, notes never sent alone
 │   ├── test-run-task-prompt.sh     # checks the OpenCode prompts carry the process-safety and selector rules
+│   ├── test-epic.py · test-epic-queue.sh · test-epic-daemon.sh   # long requests split into ordered tasks: board, dependency gating, context, daemon flow
+│   ├── test-run-task-hang.sh · test-battery-warn.sh               # silent-run watchdog, low-battery warning
 │   └── test-daemon-prompts.sh      # regression test: every prompt the daemon builds is non-empty
 ├── template/                       # files copied into your project
 │   ├── CLAUDE.md

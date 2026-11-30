@@ -70,6 +70,7 @@ room_env() {   # nạp lại mỗi vòng để thấy thay đổi mới
   MAX_FIX_CYCLES="${MAX_FIX_CYCLES:-2}"; PLAN_APPROVAL="${PLAN_APPROVAL:-auto}"
   MODEL_MANAGER="${MODEL_MANAGER:-}"; MODEL_TECHLEAD="${MODEL_TECHLEAD:-}"
   MAX_TURNS_MANAGER="${MAX_TURNS_MANAGER:-20}"; MAX_TURNS_TECHLEAD="${MAX_TURNS_TECHLEAD:-150}"; MAX_TURNS_PLAN="${MAX_TURNS_PLAN:-40}"
+  SPLIT_MAX_TASKS=8
   PLAN_ENGINE="${PLAN_ENGINE:-claude}"; PLAN_MODEL="${PLAN_MODEL:-}"   # PLAN_ENGINE=opencode + PLAN_MODEL=provider/model: OpenCode lên/sửa plan thay cho Claude
 }
 
@@ -85,11 +86,23 @@ board_line() {
   # Thứ tự: việc đang chạy dở → plan bạn đã duyệt → việc mới. PLAN_APPROVAL=auto bỏ qua task đang chờ bạn (giữ plan, thiếu ngữ cảnh, bị chặn) để làm task kế tiếp.
   local act='planning|plan_ready|in_progress|revise' l=""
   [[ "${PLAN_APPROVAL:-auto}" == ask ]] && act="$act|awaiting_plan|needs_info|BLOCKED"
-  for st in "$act" approved pending; do
-    l="$(grep -m1 -E "^- \[ \] \`T[0-9]+\` \[($st)\]" "$BOARD" 2>/dev/null || true)"
+  for st in "$act" approved 'pending|splitting'; do
+    l="$(first_eligible "$st")"
     [[ -n "$l" ]] && break
   done
   printf '%s' "$l"
+}
+# Dòng đầu tiên trong trạng thái $1 mà mọi task nó dùng kết quả (dòng có "(after: ...)") đã merge. Việc đã duyệt/đang chạy dở thì không cần kiểm tra.
+first_eligible() { # regex trạng thái
+  local l id
+  while IFS= read -r l; do
+    [[ -z "$l" ]] && continue
+    if [[ "$l" == *"(after: "* && "$1" == *pending* ]]; then
+      id="$(sed -nE 's/^- \[ \] `(T[0-9]+)`.*/\1/p' <<<"$l")"
+      [[ "$(python3 "$OPS" deps-ok "$id" 2>/dev/null)" == OK ]] || continue
+    fi
+    printf '%s' "$l"; return 0
+  done < <(grep -E "^- \[ \] \`T[0-9]+\` \[($1)\]" "$BOARD" 2>/dev/null || true)
 }
 state_of() { sed -nE "s/^- \[ \] \`$1\` \[([A-Za-z_]+)\].*/\1/p" "$BOARD" 2>/dev/null | head -1; }
 line_id()    { sed -nE 's/^- \[ \] `(T[0-9]+)`.*/\1/p' <<<"$1"; }
@@ -125,7 +138,7 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   # Công tắc plan: PLAN_ENGINE=opencode đưa lượt lên/sửa plan sang OpenCode (đỡ quota Claude). Verify/review/merge và /plan Q&A vẫn là Claude.
   local engine=claude
   if [[ "$role" == techlead && "$PLAN_ENGINE" == opencode && -n "$PLAN_MODEL" && -z "${RC_TOOLS+x}" ]]; then
-    case "$label" in *"lên plan"*|*"sửa plan"*) engine=opencode ;; esac
+    case "$label" in *"lên plan"*|*"sửa plan"*|*"tách task"*) engine=opencode ;; esac
   fi
   if [[ "$engine" == opencode ]] && ! command -v opencode >/dev/null; then
     log "⚠ PLAN_ENGINE=opencode nhưng chưa cài opencode, lên plan bằng Claude"; engine=claude
@@ -135,6 +148,7 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
     case "$label" in
       *"lên plan"*) say_user "Mình bắt đầu **lên plan** cho **${label%% *}** nha 📝" techlead ;;
       *"sửa plan"*) say_user "Mình sửa plan **${label%% *}** theo góp ý của bạn nha ✏️" techlead ;;
+      *"tách task"*) say_user "Mình đọc code để **tách ${label%% *}** thành các việc nhỏ có thứ tự nha ✂️" techlead ;;
       *verify*)     : ;;   # không báo "bắt đầu verify": tin "Code xong hết rồi nè" của Dev đã là tín hiệu bàn giao, kết quả đến trong MỘT báo cáo cuối task
       *)            say_user "Mình bắt đầu: ${label} 🛠" techlead ;;
     esac
@@ -210,13 +224,38 @@ KHÔNG kill hay dừng tiến trình bạn không tự khởi động (kể cả
 Daemon tự báo tiến độ cho user từ file task và git (plan, bước xong, test, Verify, vòng sửa, merge), nên bạn KHÔNG cần viết tin: chỉ cần giữ file task đúng mẫu (tick checkbox từng bước ngay khi xong, cập nhật mục Test status dạng T1: PASS|FAIL, viết mục ## Verify và dòng cuối VERIFY: PASS|FAIL) và lưu ảnh vào .agents/screenshots/. Chỉ ghi file JSON vào .agents/outbox/ (ghi ra .tmp rồi đổi tên thành <unix-ts>-techlead-<n>.json) khi cần user quyết định điều gì: {\"from\": \"techlead\", \"text\": \"...\"}. Tin PHẢI mở đầu bằng mã task in đậm, ví dụ \"**$2** · ...\", vì user có thể chạy nhiều task cùng lúc. Giọng văn: tiếng Việt thân thiện, thoải mái, xưng mình và gọi bạn, có thể dùng emoji vừa phải. Trình bày dễ đọc: tách mục bằng dòng trống, dùng **chữ đậm** cho tiêu đề, gạch đầu dòng - cho danh sách, dấu ngược cho tên file hoặc lệnh. Ngắn gọn, tối đa khoảng 8 dòng. Không đưa secret vào tin.
 LƯU Ý CHO NGƯỜI DUYỆT: khi có điều người duyệt cần biết thì ghi một dòng bắt đầu bằng 'Lưu ý:' vào 'Trạng thái hiện tại' (hoặc vào mục '## Lưu ý' nếu file task có). Ví dụ: chỗ làm lệch plan, phần chưa được kiểm tra hoặc kiểm tra ít hơn mục tiêu, bug đã biết (kể cả test đánh dấu test.fail), việc nên làm tiếp, phát hiện không chặn khi review. Hệ thống chuyển những dòng này lên Telegram; chỉ dòng có tiền tố 'Lưu ý:' hoặc 'Cảnh báo:' mới được chuyển."
   case "$1" in
-    plan) printf '%s\n\nVIỆC CỦA BẠN: chỉ LÊN PLAN. Khi đã đủ ngữ cảnh để viết plan, chạy `python3 %s start-task %s` (checkout %s, tạo nhánh task/%s, in ra "OK: <nhánh> <đường dẫn file plan>"), rồi viết plan vào đúng đường dẫn đó theo CLAUDE.md (nhớ mục "## Ý tưởng": 2-4 gạch đầu dòng mô tả sơ bộ hướng làm, người dùng đọc nó trong thẻ plan), commit file plan. KHÔNG chạy scripts/handoff.sh (daemon kiểm tra plan rồi mới giao). Nếu có file .agents/plan-feedback/%s.md thì đó là thông tin người dùng vừa bổ sung cho task này: đọc trước khi lên plan. Nếu có thư mục .agents/attachments/%s/ thì đó là ảnh người dùng gửi kèm (chụp màn hình, mockup): mở TỪNG ảnh bằng Read, mô tả điều quan trọng trong ảnh bằng chữ vào mục "## Ngữ cảnh" của plan (Dev có thể không xem được ảnh) và ghi đường dẫn ảnh để Dev mở khi cần.\nNếu THIẾU NGỮ CẢNH để lên plan đáng tin cậy (yêu cầu mơ hồ, thiếu quyết định mà chỉ người dùng chốt được, không tìm thấy phần code liên quan), ĐỪNG đoán: ghi câu hỏi cụ thể (ngắn, tối đa 5 gạch đầu dòng, tiếng Việt) vào .agents/plan-feedback/%s.question.md, đổi task %s trên board.md từ [pending] sang [needs_info] rồi dừng, không tạo nhánh hay plan.\nCuối cùng đổi task %s trên board.md từ [pending] sang [plan_ready].\nDaemon TỰ CHẶN plan (phải lên plan lại, tốn thêm một lượt) khi: có bước trong mục "## Plan" sửa hoặc tạo file .env thật (chỉ ghi vào .env.example, hoặc nói người dùng tự đặt biến), file plan có DROP TABLE/DATABASE/SCHEMA, TRUNCATE hoặc DELETE FROM (mô tả bằng lời, đừng viết nguyên câu SQL), hoặc không có bước nào dạng "- [ ] N. [dễ|vừa|khó] ...". Plan nhắc secret/credential/key, migration, CI/deploy/Dockerfile hoặc rm -rf sẽ bị giữ lại chờ người dùng duyệt: chỉ đưa vào khi task thật sự cần. Không cần đọc scripts/room-ops.py để biết các luật này.\nViết plan GỌN, bằng đúng MỘT lần ghi file (không viết đi viết lại): Mục tiêu 1-3 gạch đầu dòng; Ý tưởng 2-3 dòng; để mục Quyết định đã chốt là dấu - khi chưa có quyết định nào; Ngữ cảnh chỉ nêu cái OpenCode khó tự tìm (đường dẫn, chữ ký hàm, hằng số, sự thật để test), snippet tối đa khoảng 10 dòng, không chép lại cả hàm và không lặp lại Mục tiêu hay các bước. KHÔNG cắt Ngữ cảnh và Test cases tới mức OpenCode phải tự khám phá lại code.\nTask NHỎ (đổi vị trí/chữ/màu/cấu hình, 1-2 file, không logic mới): plan 1-2 bước [dễ], đọc đúng các file liên quan (không quét repo), Verify mode none hoặc light, tối đa 1 test case (hoặc chỉ typecheck nếu type checker đã đủ), Ngữ cảnh vài dòng.\nKhi lập plan: nếu một bước test phụ thuộc giao diện do bước trước trong plan tạo ra thì selector chưa tồn tại, đừng bịa. Ghi selector là ví dụ và yêu cầu bước test ĐỌC dòng Selectors trong Trạng thái hiện tại (bước giao diện sẽ ghi lại dòng này khi làm xong).\n' "$common" "$OPS" "$3" "$STAGING_BRANCH" "$3" "$3" "$2" "$3" "$2" "$2" ;;
+    plan) printf '%s\n\nVIỆC CỦA BẠN: chỉ LÊN PLAN. Khi đã đủ ngữ cảnh để viết plan, chạy `python3 %s start-task %s` (checkout %s, tạo nhánh task/%s, in ra "OK: <nhánh> <đường dẫn file plan>"), rồi viết plan vào đúng đường dẫn đó theo CLAUDE.md (nhớ mục "## Ý tưởng": 2-4 gạch đầu dòng mô tả sơ bộ hướng làm, người dùng đọc nó trong thẻ plan), commit file plan. KHÔNG chạy scripts/handoff.sh (daemon kiểm tra plan rồi mới giao). Nếu có file .agents/plan-feedback/%s.md thì đó là thông tin người dùng vừa bổ sung cho task này: đọc trước khi lên plan. Nếu có thư mục .agents/attachments/%s/ thì đó là ảnh người dùng gửi kèm (chụp màn hình, mockup): mở TỪNG ảnh bằng Read, mô tả điều quan trọng trong ảnh bằng chữ vào mục "## Ngữ cảnh" của plan (Dev có thể không xem được ảnh) và ghi đường dẫn ảnh để Dev mở khi cần.\nNếu THIẾU NGỮ CẢNH để lên plan đáng tin cậy (yêu cầu mơ hồ, thiếu quyết định mà chỉ người dùng chốt được, không tìm thấy phần code liên quan), ĐỪNG đoán: ghi câu hỏi cụ thể (ngắn, tối đa 5 gạch đầu dòng, tiếng Việt) vào .agents/plan-feedback/%s.question.md, đổi task %s trên board.md từ [pending] sang [needs_info] rồi dừng, không tạo nhánh hay plan.\nCuối cùng đổi task %s trên board.md từ [pending] sang [plan_ready].\nDaemon TỰ CHẶN plan (phải lên plan lại, tốn thêm một lượt) khi: có bước trong mục "## Plan" sửa hoặc tạo file .env thật (chỉ ghi vào .env.example, hoặc nói người dùng tự đặt biến), file plan có DROP TABLE/DATABASE/SCHEMA, TRUNCATE hoặc DELETE FROM (mô tả bằng lời, đừng viết nguyên câu SQL), hoặc không có bước nào dạng "- [ ] N. [dễ|vừa|khó] ...". Plan nhắc secret/credential/key, migration, CI/deploy/Dockerfile hoặc rm -rf sẽ bị giữ lại chờ người dùng duyệt: chỉ đưa vào khi task thật sự cần. Không cần đọc scripts/room-ops.py để biết các luật này.\nViết plan GỌN, bằng đúng MỘT lần ghi file (không viết đi viết lại): Mục tiêu 1-3 gạch đầu dòng; Ý tưởng 2-3 dòng; để mục Quyết định đã chốt là dấu - khi chưa có quyết định nào; Ngữ cảnh chỉ nêu cái OpenCode khó tự tìm (đường dẫn, chữ ký hàm, hằng số, sự thật để test), snippet tối đa khoảng 10 dòng, không chép lại cả hàm và không lặp lại Mục tiêu hay các bước. KHÔNG cắt Ngữ cảnh và Test cases tới mức OpenCode phải tự khám phá lại code.\nTask NHỎ (đổi vị trí/chữ/màu/cấu hình, 1-2 file, không logic mới): plan 1-2 bước [dễ], đọc đúng các file liên quan (không quét repo), Verify mode none hoặc light, tối đa 1 test case (hoặc chỉ typecheck nếu type checker đã đủ), Ngữ cảnh vài dòng.\nKhi lập plan: nếu một bước test phụ thuộc giao diện do bước trước trong plan tạo ra thì selector chưa tồn tại, đừng bịa. Ghi selector là ví dụ và yêu cầu bước test ĐỌC dòng Selectors trong Trạng thái hiện tại (bước giao diện sẽ ghi lại dòng này khi làm xong).\n%s\n' "$common" "$OPS" "$3" "$STAGING_BRANCH" "$3" "$3" "$2" "$3" "$2" "$2" "$(python3 "$OPS" epic-context "$2" 2>>"$LOGDIR/ops.log" || true)" ;;
     revise) printf '%s\n\nVIỆC CỦA BẠN: người dùng đã xem plan và YÊU CẦU SỬA. Góp ý của họ nằm trong file .agents/plan-feedback/%s.md (đọc kỹ, góp ý mới nhất ở cuối). Checkout nhánh task/%s, mở plan .agents/tasks/*%s*.md và sửa cho đúng góp ý: giữ nguyên định dạng, nhãn mức [dễ|vừa|khó] và mục Test cases, cập nhật Ngữ cảnh nếu cần. Commit với message "plan(rev-N): %s" (N là số lần sửa). KHÔNG chạy scripts/handoff.sh. Cuối cùng đổi task %s trên board.md từ [revise] sang [plan_ready].\n' "$common" "$3" "$3" "$3" "$3" "$2" ;;
     finish) printf '%s\n\nVIỆC CỦA BẠN: plan đã được duyệt và đã giao cho OpenCode. Daemon đã chờ giúp bạn: OpenCode báo trạng thái "%s" cho file plan %s. TUYỆT ĐỐI không chạy scripts/wait-task.sh. Làm tiếp từ bước Verify của Autopilot (nếu trạng thái done) hoặc Fix cycle (nếu stuck), tối đa %s vòng sửa.\nNếu cần Fix cycle: ghi bước Fix vào file plan, commit plan(fix-n), chạy scripts/handoff.sh <file plan> rồi KẾT THÚC phiên ngay: daemon sẽ chờ OpenCode và gọi lại bạn với ngữ cảnh mới (mọi thông tin phải nằm trong file plan).\nLưu ảnh verify vào .agents/screenshots/ với tên bắt đầu bằng task-NN- (NN là số của task, ví dụ task-05-portal-upload.png) và chỉ chụp ảnh của kịch bản vừa verify, vì báo cáo duyệt ship chỉ gửi ảnh gắn với từng task. Task không cần ảnh (Verify none) thì không chụp. Nếu file plan có "Verify mode: none": ĐƯỜNG NGẮN, không mở trình duyệt, không chạy cả bộ e2e: chỉ chạy kiểm tra của project (typecheck/lint) và đúng các test case mà plan nêu, đọc diff một lần, rồi merge. Khi PASS: chạy đúng MỘT lệnh `python3 %s merge-task %s "<tiêu đề Conventional Commit>" --body "<vài dòng tóm tắt thay đổi và test case>" --note "Verify PASS (<đã chạy gì>)"`: lệnh tự squash task/%s vào %s thành một commit, xóa nhánh task, đổi task thành [done] và [x] trên board.md, ghi Activity Log (KHÔNG tự sửa board.md, KHÔNG push, KHÔNG merge vào %s). Lệnh báo ERROR thì đọc lỗi, xử lý rồi chạy lại, không làm tay. Nếu hết vòng sửa mà chưa đạt: [BLOCKED] + lý do.\n' "$common" "${4:-done}" "${5:-?}" "${MAX_FIX_CYCLES:-2}" "$OPS" "$2" "$3" "$STAGING_BRANCH" "$MAIN_BRANCH" ;;
   esac
 }
 
 # Trả về 0 nếu được phép thử tiếp; 1 nếu đã thử 2 lần mà trạng thái không đổi (và đã tắt AUTO_MODE)
+split_prompt() { # id
+  cat <<EOF
+Bạn là Tech Lead trong phòng tự động. Người dùng vừa giao MỘT yêu cầu dài nhiều ý (task $1). Việc của bạn: TÁCH nó thành các task nhỏ làm lần lượt.
+CHỈ ĐỌC repo (Read, Grep, Glob, hoặc Bash cho lệnh đọc như ls, git log). KHÔNG sửa file, KHÔNG tạo nhánh, KHÔNG chạy start-task, KHÔNG đổi .agents/board.md.
+
+Yêu cầu gốc của người dùng:
+"""
+$(python3 "$OPS" epic-request "$1" 2>>"$LOGDIR/ops.log")
+"""
+Nếu có thư mục .agents/attachments/$1/ thì đó là ảnh người dùng gửi kèm: mở từng ảnh bằng Read.
+
+Đọc vừa đủ để biết code hiện có (cấu trúc, chỗ cần thêm, thứ đã có thể dùng lại), rồi tách thành 1 đến $SPLIT_MAX_TASKS task:
+- Mỗi task MỘT mục tiêu rõ, kiểm tra được, làm xong thì app vẫn chạy được (không để dở nửa chừng). Cỡ vừa phải cho một lượt Dev, tránh task đổi một dòng và tránh gộp nhiều tính năng độc lập vào một task.
+- Sắp theo thứ tự làm. "after" liệt kê số thứ tự (bắt đầu từ 1) của các task ĐỨNG TRƯỚC mà task này DÙNG kết quả của chúng (kiểu, API, giao diện, dữ liệu, selector). Không phụ thuộc thì để [].
+- "shared": thuật ngữ, quyết định thiết kế, hằng số, giới hạn mà MỌI task phải hiểu giống nhau.
+- "detail": 2 đến 5 dòng cho từng task: làm gì, vì sao, cần gì từ task trước (tên file/hàm/kiểu dự kiến). KHÔNG viết plan từng bước, task sau sẽ được lên plan riêng khi tới lượt.
+- Nếu yêu cầu thật ra chỉ là MỘT việc vừa sức thì trả về đúng 1 task.
+
+Tin nhắn cuối của bạn PHẢI chỉ chứa MỘT khối json duy nhất, đúng dạng (không viết gì khác):
+\`\`\`json
+{"shared": "...", "tasks": [{"title": "ngắn gọn, tự đủ nghĩa", "detail": "...", "after": []}, {"title": "...", "detail": "...", "after": [1]}]}
+\`\`\`
+EOF
+}
+
 guard() { # key
   local last="" n=0
   [[ -f "$SIG" ]] && read -r last n < "$SIG"
@@ -375,6 +414,16 @@ tick_auto() {
   fi
   id="$(line_id "$line")"; state="$(line_state "$line")"; slug="$(line_slug "$line")"
   case "$state" in
+    splitting)
+      # Yêu cầu dài nhiều ý: Tech Lead đọc repo rồi tách thành các task có thứ tự phụ thuộc; code kiểm tra và ghi lên board (room-ops expand-epic)
+      guard "$id:$state" || return 0
+      if CUR_SLUG="" run_claude techlead "$(split_prompt "$id")" "$id tách task"; then
+        res="$(printf '%s' "$LAST_TEXT" | python3 "$OPS" expand-epic "$id" 2>>"$LOGDIR/ops.log")" || true
+        log "⚙ $id tách task: ${res:0:160}"
+        [[ "$res" == OK* ]] || python3 "$OPS" split-fail "$id" "$res" >/dev/null 2>>"$LOGDIR/ops.log"
+      else
+        python3 "$OPS" split-fail "$id" "Tech Lead gặp lỗi khi tách" >/dev/null 2>>"$LOGDIR/ops.log"
+      fi ;;
     pending)
       # Việc rẻ trước khi tốn một lượt Claude: task rỗng hoặc nhắc "hình trên" mà không có ảnh thì hỏi bạn luôn (không gọi Claude)
       if [[ "$(python3 "$OPS" preflight "$id" 2>>"$LOGDIR/ops.log")" == ASK ]]; then

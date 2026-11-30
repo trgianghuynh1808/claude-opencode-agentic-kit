@@ -16,6 +16,11 @@ export const NEEDS_TEXT: Record<string, PromptSpec> = {
     placeholder: "Mỗi dòng một việc cần làm",
     images: true,
   },
+  "/epic": {
+    ask: "Bạn muốn giao việc dài gì nè? 🧩\n**Tin nhắn kế tiếp của bạn** là cả một yêu cầu (có thể nhiều ý, nhiều dòng). Tech Lead sẽ đọc code rồi tách thành các task nhỏ có thứ tự, task sau dùng được kết quả task trước. Gửi kèm ảnh (chụp màn hình, mockup) nếu có 📎",
+    placeholder: "Mô tả việc dài cần làm",
+    images: true,
+  },
   "/plan": {
     ask: "Bạn muốn hỏi gì về project nè? 🔍\n**Tin nhắn kế tiếp của bạn** sẽ là câu hỏi. Mình và Tech Lead sẽ đọc code rồi tổng hợp, không sửa gì và không tạo task nào hết.",
     placeholder: "Câu hỏi về project",

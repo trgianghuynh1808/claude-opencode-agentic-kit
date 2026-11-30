@@ -21,6 +21,7 @@ Used by scripts/manager-loop.sh so the Manager only needs Claude for judgement c
   room-ops.py block <id> <reason>   mark task BLOCKED, turn AUTO_MODE off, tell the user
   room-ops.py finalize              build the ship report (outbox, APPROVE_SHIP), phase AWAITING_SHIP_APPROVAL
   room-ops.py progress <slug>       report new progress (plan, steps, tests, verify, fix, merge) read from the task file and git
+  room-ops.py epic-request|expand-epic|split-fail|deps-ok|epic-context <id>   long requests split into ordered tasks (AUTO_SPLIT=smart, /epic)
   room-ops.py claude-result <role> <label> <model>   stdin: `claude -p --output-format stream-json --verbose` (or json); prints text, logs usage and tool calls
   room-ops.py opencode-result <role> <label> <model> stdin: `opencode run --format json`; same as claude-result (used when PLAN_ENGINE=opencode)
 """
@@ -41,7 +42,25 @@ BOARD = f"{AG}/board.md"
 ENVF = f"{AG}/room.env"
 OUTBOX = f"{AG}/outbox"
 USAGE_LOG = f"{AG}/logs/usage.log"
-TASK_RE = re.compile(r"^- \[( |x)\] `(T\d+)` \[(\w+)\] (.*?) \(slug: `([^`]+)`\)\s*$")
+# `- [ ] `T58` [pending] Title (slug: `task-58-title`) (after: T57) (epic: T57)`: the optional (after: ...) / (epic: ...) tail marks a task
+# that was split out of a long request (epic) and uses the results of earlier tasks (after).
+TASK_RE = re.compile(r"^- \[( |x)\] `(T\d+)` \[(\w+)\] (.*?) \(slug: `([^`]+)`\)((?: \((?:after|epic): [^)]*\))*)\s*$")
+
+
+def parse_meta(meta):
+    after, epic = [], ""
+    m = re.search(r"\(after: ([^)]*)\)", meta or "")
+    if m:
+        after = re.findall(r"T\d+", m.group(1))
+    m = re.search(r"\(epic: (T\d+)\)", meta or "")
+    if m:
+        epic = m.group(1)
+    return after, epic
+
+
+def task_line(mark, tid, state, title, slug, after=(), epic=""):
+    meta = (f" (after: {', '.join(after)})" if after else "") + (f" (epic: {epic})" if epic else "")
+    return f"- [{mark}] `{tid}` [{state}] {title} (slug: `{slug}`){meta}"
 
 HELP = ("Mình chỉ hiểu mấy lệnh này thôi nha 😅\n"
         "- `/task <việc cần làm>` · giao việc, mỗi dòng một việc\n"
@@ -54,12 +73,13 @@ HELP = ("Mình chỉ hiểu mấy lệnh này thôi nha 😅\n"
         "- `/approve` · `/revise <góp ý>` · `/reject` · duyệt, nhờ sửa hoặc hủy plan đang chờ\n"
         "- `/clear` · dọn board và trạng thái cũ (lưu bản sao board)\n"
         "- `/clearlog` · dọn log chạy (giữ vài trăm dòng cuối)\n"
+        "- `/epic <việc dài>` · giao một việc dài nhiều ý, Tech Lead tách thành các task có thứ tự phụ thuộc\n"
         "- `/stop` · dừng lại\n"
         "- `/resume` · chạy tiếp · `/resume T03` thử lại đúng một task bị chặn\n"
         "- `/ship` · đưa lên main\n"
         "Gõ `/` để xem menu. Tin thường mình không đọc để tiết kiệm quota nhé 🌱")
 
-STATE_VI = {"pending": "chờ lên plan", "planning": "đang lên plan", "plan_ready": "plan xong, đang kiểm tra",
+STATE_VI = {"splitting": "đang tách thành các việc nhỏ", "pending": "chờ lên plan", "planning": "đang lên plan", "plan_ready": "plan xong, đang kiểm tra",
             "awaiting_plan": "chờ bạn duyệt plan", "needs_info": "thiếu ngữ cảnh, chờ bạn bổ sung", "approved": "bạn đã duyệt, chờ tới lượt",
             "revise": "Tech Lead đang sửa plan", "cancelled": "đã hủy",
             "in_progress": "OpenCode đang code", "done": "xong, chờ ship", "shipped": "đã ship", "BLOCKED": "bị chặn"}
@@ -112,7 +132,8 @@ BOOL_WORDS = {"true": "true", "on": "true", "bật": "true", "bat": "true", "yes
 CONFIG = [
     ("approval", "PLAN_APPROVAL", "Plan Approval", ("ask", "auto"), "auto", "auto = tự duyệt, chỉ dừng khi rủi ro nghiêm trọng, thiếu ngữ cảnh hoặc bị chặn (rồi làm task kế tiếp) · ask = luôn chờ bạn duyệt bằng thẻ. Giống `/automode on|off`"),
     ("links", "COMMIT_LINKS", "Commit Links", "bool", "true", "bật = daemon push nhánh task lên GitHub để báo cáo có link commit"),
-    ("split", "AUTO_SPLIT", "Auto Split", ("lines", "claude"), "lines", "lines = mỗi dòng của /task là một task · claude = Manager tách"),
+    ("split", "AUTO_SPLIT", "Auto Split", ("lines", "claude", "smart"), "lines", "lines = mỗi dòng của /task là một task · claude = Manager tách · smart = như lines, nhưng việc dài nhiều ý (từ `split_min` ký tự) được Tech Lead tách thành các task có thứ tự phụ thuộc (`/epic <việc>` ép tách)"),
+    ("split_min", "SPLIT_MIN_CHARS", "Split Min Chars", (100, 5000), "300", "độ dài tối thiểu (ký tự) để `split smart` coi một dòng của /task là việc dài cần tách (100 đến 5000)"),
     ("chat", "CHAT_WITH_CLAUDE", "Chat With Claude", "bool", "false", "bật = Claude trả lời tin thường (tốn quota)"),
     ("model_manager", "MODEL_MANAGER", "Manager Model", "model", "", "haiku, sonnet, opus hoặc id đầy đủ; `default` = mặc định của claude"),
     ("model_techlead", "MODEL_TECHLEAD", "Tech Lead Model", "model", "", "như trên"),
@@ -166,8 +187,9 @@ def tasks(lines):
     for i, line in enumerate(lines):
         m = TASK_RE.match(line)
         if m:
+            after, epic = parse_meta(m.group(6))
             out.append({"i": i, "done": m.group(1) == "x", "id": m.group(2), "state": m.group(3),
-                        "title": m.group(4), "slug": m.group(5)})
+                        "title": m.group(4), "slug": m.group(5), "after": after, "epic": epic})
     return out
 
 
@@ -199,7 +221,7 @@ def set_state(lines, task_id, state):
     for t in tasks(lines):
         if t["id"] == task_id:
             mark = "x" if state in ("done", "shipped", "cancelled") else " "
-            lines[t["i"]] = f"- [{mark}] `{t['id']}` [{state}] {t['title']} (slug: `{t['slug']}`)"
+            lines[t["i"]] = task_line(mark, t["id"], state, t["title"], t["slug"], t["after"], t["epic"])
             return True
     return False
 
@@ -242,7 +264,7 @@ def slugify(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40].strip("-")
 
 
-ICON = {"pending": "⏳", "planning": "📝", "plan_ready": "📋", "in_progress": "🔧", "done": "✅",
+ICON = {"splitting": "✂️", "pending": "⏳", "planning": "📝", "plan_ready": "📋", "in_progress": "🔧", "done": "✅",
         "shipped": "🚀", "BLOCKED": "🚧", "awaiting_plan": "🕒", "needs_info": "❓", "approved": "👍", "revise": "✏️", "cancelled": "🚫"}
 
 
@@ -265,14 +287,15 @@ def status_text():
     if ts:
         out += ["", "**Danh sách việc**"]
         for t in ts:
-            out.append(f"{ICON.get(t['state'], '•')} **{t['id']}** · {short(t['title'], 80)} ({STATE_VI.get(t['state'], t['state'])})")
+            dep = (" · sau " + ", ".join(t["after"])) if t["after"] and not t["done"] else ""
+            out.append(f"{ICON.get(t['state'], '•')} **{t['id']}** · {short(t['title'], 80)} ({STATE_VI.get(t['state'], t['state'])}{dep})")
     else:
         out += ["", "Board đang trống nè 🍃 Gõ `/task <việc cần làm>` để mình bắt đầu nhé."]
     out += ["", "**Cấu hình** (đổi bằng `/config`)"]
     pretty = {"Plan Approval": lambda v: "bạn duyệt plan" if v == "ask" else "tự duyệt", "Commit Links": lambda v: "bật" if v == "ON" else "tắt",
-              "Auto Split": lambda v: "mỗi dòng một task" if v == "lines" else "Claude tách", "Chat With Claude": lambda v: "bật" if v == "ON" else "tắt"}
+              "Auto Split": lambda v: {"lines": "mỗi dòng một task", "smart": "tự tách việc dài"}.get(v, "Claude tách"), "Chat With Claude": lambda v: "bật" if v == "ON" else "tắt"}
     names = {"Plan Approval": "Duyệt plan", "Commit Links": "Link commit", "Auto Split": "Tách /auto", "Chat With Claude": "Claude trả lời tin thường",
-             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Plan Engine": "Ai lên plan", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
+             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Split Min Chars": "Độ dài tối thiểu để tách", "Plan Engine": "Ai lên plan", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
              "Dev Port": "Cổng dev"}
     for label, value in config_pairs(e):
         shown = pretty.get(label, lambda v: v)(value)
@@ -578,9 +601,41 @@ def task_attachments(tid):
     return sorted(glob.glob(f"{ATTACH_DIR}/{tid}/*"))
 
 
-def cmd_auto(args, images=None):
-    items = [clean_item(l) for l in args.splitlines()]
-    items = [i for i in items if i]
+EPIC_DIR = f"{AG}/epics"
+SPLIT_MAX = 8
+
+
+def is_big_request(text, e):
+    """`AUTO_SPLIT=smart`: a /task line this long (SPLIT_MIN_CHARS, default 300) is a long multi-idea request the Tech Lead should split."""
+    if e.get("AUTO_SPLIT") != "smart":
+        return False
+    try:
+        limit = int(e.get("SPLIT_MIN_CHARS", "300"))
+    except ValueError:
+        limit = 300
+    return len(text) >= limit
+
+
+def clean_title(t):
+    return re.sub(r"\((after|epic):", r"(\1 -", t)   # the board line tail "(after: ...)" must stay unambiguous
+
+
+def cmd_epic(args, images=None):
+    """/epic <request>: the whole message is ONE long request, split by the Tech Lead whatever its length."""
+    text = args.strip()
+    if not text:
+        return "Bạn mô tả việc dài cần tách nhé 📝\nCách dùng: `/epic <việc cần làm>`, cả tin nhắn là một yêu cầu, mình sẽ nhờ Tech Lead tách thành các task có thứ tự."
+    return cmd_auto(args, images, force_split=True)
+
+
+def cmd_auto(args, images=None, force_split=False):
+    if force_split:
+        items = [clean_item(re.sub(r"\s*\n\s*", " ; ", args.strip()))]
+        raw_items = {0: args.strip()}
+    else:
+        items = [clean_item(l) for l in args.splitlines()]
+        items = [i for i in items if i]
+        raw_items = {}
     if not items:
         return "Bạn cho mình biết việc cần làm nhé 📝\nCách dùng: `/task <việc cần làm>`, mỗi dòng một việc."
     e = read_env()
@@ -594,9 +649,17 @@ def cmd_auto(args, images=None):
     n = next_task_number(lines)
     marker = next((i for i, l in enumerate(lines) if l.startswith("## Activity Log")), len(lines))
     new = []
-    for title in items:
+    splitting = []
+    for k, title in enumerate(items):
         tid = f"T{n:02d}"
-        new.append(f"- [ ] `{tid}` [pending] {title} (slug: `task-{n:02d}-{slugify(title) or 'task'}`)")
+        title = clean_title(title)
+        big = force_split or is_big_request(title, e)
+        if big:
+            splitting.append(tid)
+            os.makedirs(EPIC_DIR, exist_ok=True)
+            with open(f"{EPIC_DIR}/{tid}.request.md", "w", encoding="utf8") as f:
+                f.write(raw_items.get(k, title).strip() + "\n")   # verbatim request: the splitter and the epic file read it
+        new.append(task_line(" ", tid, "splitting" if big else "pending", title, f"task-{n:02d}-{slugify(title) or 'task'}"))
         n += 1
     # insert after the last task line (or right after the Checklist header)
     last = max([t["i"] for t in tasks(lines)] or
@@ -614,8 +677,217 @@ def cmd_auto(args, images=None):
     return ("Nhận rồi nha! 🚀 Mình ghi **" + str(len(new)) + " việc** vào board"
             + (f", kèm **{n_pics} ảnh** để Tech Lead xem khi lên plan 📎" if n_pics else "") + ":\n\n"
             + "\n".join(f"{i + 1}. {short(t, 110)}" for i, t in enumerate(items))
+            + (f"\n\n✂️ **{', '.join(splitting)}** dài nhiều ý nên Tech Lead sẽ tách thành các task nhỏ có thứ tự trước, rồi mới làm từng task." if splitting else "")
             + "\n\nTech Lead sẽ lên plan ngay đây ✨ "
             + ("Plan ổn thì mình giao OpenCode luôn." if auto else "Plan nào xong mình cũng gửi thẻ để bạn duyệt."))
+
+
+# ---------- epics: a long request split into ordered tasks that use each other's results ----------
+def epic_path(eid):
+    return f"{EPIC_DIR}/{eid}.md"
+
+
+def epic_request_text(tid):
+    f = f"{EPIC_DIR}/{tid}.request.md"
+    if os.path.exists(f):
+        return open(f, encoding="utf8").read().strip()
+    t = next((x for x in tasks(read_board()) if x["id"] == tid), None)
+    return t["title"] if t else ""
+
+
+def parse_split_json(text):
+    """(shared, items) from the Tech Lead's answer: one JSON object with "shared" and "tasks" [{title, detail, after:[1-based earlier tasks]}].
+    Raises ValueError with a short reason when it is not usable."""
+    m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S) or re.search(r"(\{.*\})", text, re.S)
+    if not m:
+        raise ValueError("không thấy khối JSON")
+    try:
+        d = json.loads(m.group(1))
+    except ValueError as e:
+        raise ValueError(f"JSON hỏng ({e})")
+    items = d.get("tasks") if isinstance(d, dict) else None
+    if not isinstance(items, list) or not 1 <= len(items) <= SPLIT_MAX:
+        raise ValueError(f"cần 1 đến {SPLIT_MAX} task")
+    out = []
+    for i, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            raise ValueError(f"task {i} sai dạng")
+        title = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()
+        if not 6 <= len(title) <= 240:
+            raise ValueError(f"tiêu đề task {i} quá ngắn hoặc quá dài")
+        after = it.get("after") or []
+        if not isinstance(after, list) or any(not isinstance(a, int) or isinstance(a, bool) or not 1 <= a < i for a in after):
+            raise ValueError(f"task {i} chỉ được phụ thuộc task đứng trước nó")
+        out.append({"title": clean_title(title), "detail": str(it.get("detail") or "").strip()[:1500], "after": sorted(set(after))})
+    return str(d.get("shared") or "").strip()[:3000], out
+
+
+def cmd_expand_epic(tid, text):
+    """Turn the [splitting] task `tid` into the Tech Lead's ordered tasks. Prints OK <n> or FAIL <reason>."""
+    lines = read_board()
+    t = next((x for x in tasks(lines) if x["id"] == tid and x["state"] == "splitting"), None)
+    if not t:
+        return f"FAIL {tid} không ở trạng thái splitting"
+    try:
+        shared, items = parse_split_json(text)
+    except ValueError as e:
+        return f"FAIL {e}"
+    if len(items) == 1:   # it was one job after all: keep the original wording, no epic
+        lines[t["i"]] = task_line(" ", tid, "pending", t["title"], t["slug"])
+        log_line(lines, f"{tid}: không cần tách, làm như một task.")
+        write_board(lines)
+        return "OK 1"
+    n = next_task_number(lines)
+    ids = [tid] + [f"T{n + k:02d}" for k in range(len(items) - 1)]
+    new_lines = []
+    for k, it in enumerate(items):
+        slug = f"task-{int(ids[k][1:]):02d}-{slugify(it['title']) or 'task'}"
+        new_lines.append(task_line(" ", ids[k], "pending", it["title"], slug, [ids[a - 1] for a in it["after"]], tid))
+    lines[t["i"]:t["i"] + 1] = new_lines   # the subtasks take the place of the request, in order, ahead of what was queued after it
+    pics = f"{ATTACH_DIR}/{tid}"
+    if os.path.isdir(pics):   # the pictures the user sent belong to every subtask
+        for other in ids[1:]:
+            shutil.copytree(pics, f"{ATTACH_DIR}/{other}", dirs_exist_ok=True)
+    os.makedirs(EPIC_DIR, exist_ok=True)
+    body = [f"# Epic {tid}", "", "## Yêu cầu gốc", epic_request_text(tid), "", "## Bối cảnh chung và quyết định", shared or "-", "",
+            "## Các task (làm lần lượt, task sau dùng được kết quả task trước)", ""]
+    for k, it in enumerate(items):
+        deps = ", ".join(ids[a - 1] for a in it["after"]) or "không"
+        body += [f"### {ids[k]} · {it['title']}", f"Phụ thuộc: {deps}", it["detail"] or "-", ""]
+    with open(epic_path(tid), "w", encoding="utf8") as f:
+        f.write("\n".join(body))
+    log_line(lines, f"{tid}: tách thành {len(items)} task ({', '.join(ids)}).")
+    write_board(lines)
+    rows = []
+    for k, it in enumerate(items):
+        dep = (" (sau " + ", ".join(ids[a - 1] for a in it["after"]) + ")") if it["after"] else ""
+        rows.append(f"{k + 1}. **{ids[k]}** · {short(it['title'], 100)}{dep}")
+    emit("manager", f"✂️ Mình tách **{tid}** thành **{len(items)} việc** làm lần lượt (việc sau dùng được kết quả việc trước):\n\n" + "\n".join(rows)
+         + f"\n\nPhần chung và chi tiết nằm ở `.agents/epics/{tid}.md`. Việc nào không cần thì `/reject <mã>`.")
+    return f"OK {len(items)}"
+
+
+def cmd_split_fail(tid, reason=""):
+    """The split did not work: keep the request as ONE task so nothing is lost."""
+    lines = read_board()
+    t = next((x for x in tasks(lines) if x["id"] == tid and x["state"] == "splitting"), None)
+    if not t:
+        return "skip"
+    set_state(lines, tid, "pending")
+    log_line(lines, f"{tid}: tách thất bại ({short(reason, 80)}), làm như một task.")
+    write_board(lines)
+    emit("manager", f"Mình chưa tách được **{tid}** thành các việc nhỏ 😅 ({short(reason, 120)}) nên làm nó như một task nhé. "
+                    f"Nếu quá lớn bạn tách tay bằng `/task` nhiều dòng.")
+    return "ok"
+
+
+def deps_status(lines, t):
+    """("OK" | "WAIT" | "DEAD", task id): OK = every task it uses is merged; WAIT = still in the queue; DEAD = blocked, waiting for the
+    user or cancelled, so it cannot finish by itself. A dependency no longer on the board was shipped long ago, so it counts as met."""
+    by_id = {x["id"]: x for x in tasks(lines)}
+    verdict, who = "OK", None
+    for d in t["after"]:
+        x = by_id.get(d)
+        if x is None or x["state"] in ("done", "shipped"):
+            continue
+        if x["state"] in ("BLOCKED", "cancelled", "needs_info"):
+            return "DEAD", d
+        verdict, who = "WAIT", who or d
+    return verdict, who
+
+
+def cmd_deps_ok(tid):
+    lines = read_board()
+    t = next((x for x in tasks(lines) if x["id"] == tid), None)
+    return deps_status(lines, t)[0] if t else "OK"
+
+
+def read_task_file(slug):
+    """The task file text of `slug`: from the working tree, else from the staging branch (the Tech Lead may stand on another branch)."""
+    hits = glob.glob(f"{AG}/tasks/*{slug}*.md")
+    if hits:
+        return open(hits[0], encoding="utf8").read(), hits[0]
+    stg = read_env().get("STAGING_BRANCH", "staging")
+    rc, out = git("ls-tree", "-r", "--name-only", stg, ".agents/tasks/")
+    path = next((p for p in out.splitlines() if slug in p), "") if rc == 0 else ""
+    if path:
+        rc, txt = git("show", f"{stg}:{path}")
+        if rc == 0:
+            return txt, path
+    return "", ""
+
+
+def md_section(text, heading, limit=25):
+    out, on = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            on = line[3:].strip() == heading
+            continue
+        if on and line.strip() and not line.strip().startswith("<!--"):
+            out.append(line.rstrip())
+    return "\n".join(out[:limit])
+
+
+def epic_sections(eid):
+    """{task id: detail text} from the epic file."""
+    try:
+        txt = open(epic_path(eid), encoding="utf8").read()
+    except OSError:
+        return "", {}
+    shared = md_section(txt, "Bối cảnh chung và quyết định", 40)
+    out = {}
+    for m in re.finditer(r"^### (T\d+) · .*?\n(.*?)(?=^### |\Z)", txt, re.S | re.M):
+        out[m.group(1)] = m.group(2).strip()
+    return shared, out
+
+
+def cmd_epic_context(tid):
+    """Background for the Tech Lead planning `tid`: the epic's shared decisions, what this task is for, and what the tasks it uses left
+    behind (goal, decisions, current state, selectors, notes and the merge commit). No AI: read from files and git. "" for a plain task."""
+    lines = read_board()
+    ts = tasks(lines)
+    t = next((x for x in ts if x["id"] == tid), None)
+    if not t or not (t["epic"] or t["after"]):
+        return ""
+    stg = read_env().get("STAGING_BRANCH", "staging")
+    parts = []
+    if t["epic"]:
+        shared, details = epic_sections(t["epic"])
+        parts.append(f"Task {tid} là một phần của epic {t['epic']} (yêu cầu gốc và kế hoạch tách: .agents/epics/{t['epic']}.md, đọc nếu cần).")
+        if shared and shared != "-":
+            parts.append("Bối cảnh chung và quyết định của epic:\n" + shared)
+        if details.get(tid):
+            parts.append(f"Phần việc của {tid} trong epic:\n{details[tid]}")
+        mates = [x for x in ts if x["epic"] == t["epic"] and x["id"] != tid and x["id"] not in t["after"] and x["i"] < t["i"]]
+        if mates:
+            parts.append("Các task khác của epic đã/đang làm trước: " + "; ".join(f"{x['id']} {short(x['title'], 70)} ({STATE_VI.get(x['state'], x['state'])})" for x in mates))
+    for d in t["after"]:
+        x = next((y for y in ts if y["id"] == d), None)
+        if not x:
+            parts.append(f"{d}: đã ship từ trước (không còn trên board).")
+            continue
+        txt, path = read_task_file(x["slug"])
+        seg = [f"--- {d} · {short(x['title'], 90)} ({STATE_VI.get(x['state'], x['state'])}) ---"]
+        for h in ("Mục tiêu", "Quyết định đã chốt", "Trạng thái hiện tại"):
+            body = md_section(txt, h, 25)
+            if body.strip("- \n"):
+                seg.append(f"[{h}]\n{body}")
+        notes = [l.strip() for l in txt.splitlines() if l.strip().startswith(("Lưu ý:", "Cảnh báo:", "Selectors:"))]
+        if notes:
+            seg.append("[Lưu ý/Selectors]\n" + "\n".join(notes[:10]))
+        if path:
+            rc, out = git("log", "-1", "--format=%h %s", stg, "--", path)
+            if rc == 0 and out.strip():
+                h = out.split()[0]
+                rc2, stat = git("show", "--stat", "--format=", h)
+                seg.append(f"[Commit trên {stg}] {out.strip()}" + (("\n" + "\n".join(stat.splitlines()[:20])) if rc2 == 0 else ""))
+        parts.append("\n".join(seg))
+    if not parts:
+        return ""
+    head = (f"\nBỐI CẢNH TỪ EPIC VÀ TASK TRƯỚC (các task này đã merge vào '{stg}', code của chúng đã có trong nhánh bạn đang đứng). "
+            "Dùng nó thay vì khám phá lại: ghi vào mục Ngữ cảnh của plan đúng những gì OpenCode cần từ kết quả trước (tên file, hàm, kiểu, selector).\n")
+    return (head + "\n\n".join(parts))[:7000]
+
 
 
 def cleanup_after_ship(lines, keep):
@@ -1030,8 +1302,27 @@ def mark_notice(kind):
     open(f"{AG}/notices/{kind}", "w").close()
 
 
+def cmd_held_notice():
+    """Tell the user, once, about a task that waits for a task it uses which is blocked, cancelled or waiting for the user."""
+    lines = read_board()
+    for t in tasks(lines):
+        if t["done"] or t["state"] != "pending" or not t["after"]:
+            continue
+        verdict, dep = deps_status(lines, t)
+        if verdict != "DEAD":
+            continue
+        dep_state = next((x["state"] for x in tasks(lines) if x["id"] == dep), "?")
+        kind = f"held-{t['id']}-{dep}-{dep_state}"
+        if os.path.exists(f"{AG}/notices/{kind}"):
+            continue
+        mark_notice(kind)
+        emit("manager", f"**{t['id']}** cần kết quả của **{dep}** ({STATE_VI.get(dep_state, dep_state)}) nên mình chưa làm 🔒 "
+                        f"Xử lý {dep} trước (`/resume {dep}` hoặc `/revise {dep} <thông tin>`), hoặc `/reject {t['id']}` nếu không cần nữa.")
+
+
 def cmd_skipped_notice():
     """Tell the user, once, about each task the queue is passing over (blocked, or missing context). Needs PLAN_APPROVAL=auto."""
+    cmd_held_notice()
     n = 0
     for t in tasks(read_board()):
         if t["done"] or t["state"] not in ("BLOCKED", "needs_info"):
@@ -1982,6 +2273,8 @@ def cmd_inbox(path):
         if e.get("AUTO_SPLIT") == "claude":
             return 3
         reply = cmd_auto(args, d.get("images"))
+    elif cmd == "/epic":
+        reply = cmd_epic(args, d.get("images"))
     elif cmd is None:
         if e.get("CHAT_WITH_CLAUDE") == "true":
             return 3
@@ -2058,6 +2351,22 @@ def main(argv):
         return 0
     if c == "check-plan":
         print(cmd_check_plan(a[0]))
+        return 0
+    if c == "epic-request":
+        print(epic_request_text(a[0]))
+        return 0
+    if c == "expand-epic":
+        r = cmd_expand_epic(a[0], sys.stdin.read())
+        print(r)
+        return 0 if r.startswith("OK") else 1
+    if c == "split-fail":
+        print(cmd_split_fail(a[0], " ".join(a[1:])))
+        return 0
+    if c == "deps-ok":
+        print(cmd_deps_ok(a[0]))
+        return 0
+    if c == "epic-context":
+        print(cmd_epic_context(a[0]))
         return 0
     if c == "skipped-notice":
         cmd_skipped_notice()

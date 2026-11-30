@@ -82,8 +82,10 @@ PLAN_MODEL=""
 KEEP_AWAKE="true"
 # Báo Telegram khi máy dùng pin dưới ngưỡng % này (0 = tắt)
 BATTERY_WARN="40"
-# /task tách task: "lines" (mỗi dòng một task, không tốn Claude) hoặc "claude" (Manager tách)
-AUTO_SPLIT="lines"
+# /task tách task: "lines" (mỗi dòng một task, không tốn Claude), "claude" (Manager tách) hoặc "smart" (như lines, nhưng một dòng dài
+# từ SPLIT_MIN_CHARS ký tự được Tech Lead đọc code rồi tách thành các task có thứ tự phụ thuộc: task sau dùng kết quả task trước)
+AUTO_SPLIT="smart"
+SPLIT_MIN_CHARS="300"
 # Sau /ship, giữ lại bao nhiêu task đã ship gần nhất trên board (phần cũ hơn được gỡ và ghi vào Activity Log)
 KEEP_SHIPPED="5"
 # Tin thường (không có lệnh): "false" = trả lời mẫu, "true" = để Claude Manager trả lời (tốn quota)

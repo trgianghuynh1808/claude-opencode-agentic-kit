@@ -22,6 +22,17 @@ Telegram Topic #b ─┼─► bridge-bot ◄─ files ─►┤
                                               └─ Room B: manager-loop + watch-tasks (port 3002)
 ```
 
+## Long requests (epics)
+
+A single message with many ideas used to become ONE huge task (a farm game took 11 steps and many hours, and the plan of the second half could not use what the first half built). With `AUTO_SPLIT="smart"` (default for new rooms; an existing room: `/config split smart`) or `/epic <request>`:
+
+1. The request becomes a `[splitting]` task. The Tech Lead (OpenCode with `PLAN_ENGINE=opencode`, else Claude) **reads the code** and answers with 1-8 tasks as JSON: `title`, `detail`, and `after` = which earlier tasks it uses. One shared block ("shared": terms, design decisions, limits) goes with them. The daemon validates it (a task may only depend on earlier ones); an unusable answer keeps the request as one task and tells you.
+2. The board gets the tasks in order, right where the request was: `- [ ] `T58` [pending] Title (slug: `task-58-title`) (after: T57) (epic: T57)`. The first task keeps the request's id. `.agents/epics/T57.md` holds the verbatim request, the shared block and every task's detail. Pictures you sent are copied to every task. You get a card with the breakdown.
+3. The queue runs **one task at a time, only when everything it `after`s is merged**. A task whose dependency is blocked, waiting for you (`needs_info`) or cancelled is held (you are told once, with the way out: `/resume`, `/revise` or `/reject`); other tasks keep going.
+4. When a later task is planned, the daemon prepends its **context** to the Tech Lead prompt, built from files and git, no AI: the epic's shared block, this task's part, and for every task it uses: goal, decisions, current state, `Selectors:` and `Lưu ý:` lines and the commit it left on `staging`. The plan's *Ngữ cảnh* then carries what the Dev needs from the earlier results.
+
+`/status` shows `· sau T57` next to a task that waits. Tests: `tools/test-epic.py`, `tools/test-epic-queue.sh`, `tools/test-epic-daemon.sh`.
+
 ## Flow in AUTO_MODE
 
 1. `/task <checklist>` (old name `/auto` still works) → one task per line (bullets and numbers are stripped), written as `[pending]` on `board.md`; `staging` is created from `main`. It also starts the work. `/automode on|off` only decides whether plans are approved automatically or by you; shipping always needs you. Set `AUTO_SPLIT="claude"` in `room.env` to let Claude split a free-form request instead.

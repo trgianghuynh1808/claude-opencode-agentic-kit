@@ -11,7 +11,7 @@ check() { # tên điều-kiện
 }
 
 # Nạp đúng các hàm tạo prompt (bash 3.2 trên macOS không hỗ trợ source <(...), dùng eval)
-for fn in techlead_prompt manager_prompt plan_tech_prompt plan_mgr_prompt; do eval "$(sed -n "/^$fn()/,/^}/p" "$SRC")"; done
+for fn in techlead_prompt manager_prompt plan_tech_prompt plan_mgr_prompt split_prompt; do eval "$(sed -n "/^$fn()/,/^}/p" "$SRC")"; done
 OPS=.agents/bin/room-ops.py; STAGING_BRANCH=staging; MAIN_BRANCH=main; MAX_FIX_CYCLES=2
 MANAGER_PROMPT="$KIT/prompts/MANAGER.md"; ROOM_DIR=/tmp/x
 
@@ -27,6 +27,27 @@ check "cấm handoff ở pha plan"        '[[ "$p" == *"KHÔNG chạy scripts/ha
 check "hướng dẫn báo tiến độ tự động" '[[ "$p" == *"VERIFY: PASS|FAIL"* ]]'
 check "cấm kill tiến trình không tự bật" '[[ "$p" == *"KHÔNG kill hay dừng tiến trình bạn không tự khởi động"* ]]'
 check "dặn đọc dòng Selectors thay vì bịa" '[[ "$p" == *"ĐỌC dòng Selectors"* ]]'
+
+echo "epic: tách và lên plan task sau:"
+STUB="$(mktemp -d)"; cat > "$STUB/ops.py" <<'PYSTUB'
+import sys
+c = sys.argv[1]
+if c == "epic-request":
+    print("YÊU CẦU GỐC: làm game nông trại")
+elif c == "epic-context" and sys.argv[2] == "T58":
+    print("BỐI CẢNH TỪ EPIC VÀ TASK TRƯỚC: FarmSave nằm ở shared/src/farm.ts")
+PYSTUB
+OPS="$STUB/ops.py"; LOGDIR="$STUB"; SPLIT_MAX_TASKS=8
+p="$(split_prompt T57)"
+check "split: không rỗng và chứa yêu cầu gốc"          '[[ -n "$p" && "$p" == *"YÊU CẦU GỐC: làm game nông trại"* ]]'
+check "split: chỉ đọc, không sửa file/nhánh/board"      '[[ "$p" == *"CHỈ ĐỌC repo"* && "$p" == *"KHÔNG sửa file"* && "$p" == *"KHÔNG chạy start-task"* ]]'
+check "split: nêu 1 đến 8 task và after theo thứ tự"    '[[ "$p" == *"1 đến 8 task"* && "$p" == *\"after\"* && "$p" == *"ĐỨNG TRƯỚC"* ]]'
+check "split: bắt trả về đúng một khối json (không như prompt khác)" '[[ "$p" == *"MỘT khối json duy nhất"* && "$p" == *"\`\`\`json"* && "$p" != *"đúng MỘT dòng"* ]]'
+p="$(techlead_prompt plan T58 task-58-x)"
+check "plan task sau: chèn bối cảnh epic/task trước"     '[[ "$p" == *"BỐI CẢNH TỪ EPIC VÀ TASK TRƯỚC: FarmSave nằm ở shared/src/farm.ts"* ]]'
+p="$(techlead_prompt plan T01 task-01-x)"
+check "plan task thường: không có bối cảnh epic"         '[[ "$p" != *"BỐI CẢNH TỪ EPIC"* ]]'
+OPS=.agents/bin/room-ops.py; rm -rf "$STUB"
 
 echo "techlead_prompt finish:"
 p="$(techlead_prompt finish T01 task-01-x done .agents/tasks/2026-01-01-task-01-x.md)"

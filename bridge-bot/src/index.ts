@@ -17,7 +17,7 @@ const CHAT_ID = Number(process.env.TELEGRAM_CHAT_ID ?? "");
 const ROOMS_FILE = path.resolve(process.env.ROOMS_FILE ?? "rooms.json");
 const POLL_MS = Number(process.env.POLL_MS ?? "2000");
 const MAX_ATTEMPTS = 3;
-const COMMANDS = new Set(["auto", "status", "stop", "resume", "ship", "health", "usage", "newroom", "plan", "clear", "clearlog", "approve", "reject", "revise", "automode", "config", "task"]);
+const COMMANDS = new Set(["auto", "status", "stop", "resume", "ship", "health", "usage", "newroom", "plan", "clear", "clearlog", "approve", "reject", "revise", "automode", "config", "task", "epic"]);
 // /newroom runs the `kit` CLI that lives two folders above dist/. API_ROOT / KIT_EXTRA_ARGS exist for the end-to-end test (fake Telegram, --no-start).
 const KIT_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "kit");
 const PROJECTS_DIR = path.resolve(process.env.KIT_PROJECTS_DIR ?? path.join(os.homedir(), "Documents", "projects"));
@@ -243,7 +243,7 @@ if (DISCOVERY) {
 }
 
 // ---------- compose: a command typed without its text gets a reply prompt; replies (and pictures) complete it ----------
-const HELP_UNKNOWN = "Mình chỉ hiểu mấy lệnh này thôi nha 😅\n- `/task <việc cần làm>` · giao việc, mỗi dòng một việc (`/auto` vẫn dùng được)\n- `/status` · xem tiến độ\n- `/health` · kiểm tra các agent\n- `/usage` · xem mức dùng token\n- `/plan <câu hỏi>` · hỏi đáp, phân tích (chỉ đọc)\n- `/automode on|off` · bật: tự duyệt plan · tắt: bạn duyệt từng plan\n- `/config` · xem hoặc đổi cấu hình\n- `/approve` · `/revise <góp ý>` · `/reject` · duyệt, nhờ sửa hoặc hủy plan\n- `/clear` · dọn board và trạng thái cũ\n- `/clearlog` · dọn log chạy\n- `/stop` · dừng lại\n- `/resume` · chạy tiếp · `/resume T03` thử lại một task bị chặn\n- `/ship` · đưa lên main\n- `/newroom <tên> <port>` · tạo phòng mới";
+const HELP_UNKNOWN = "Mình chỉ hiểu mấy lệnh này thôi nha 😅\n- `/task <việc cần làm>` · giao việc, mỗi dòng một việc (`/auto` vẫn dùng được)\n- `/epic <việc dài>` · giao một việc dài nhiều ý, Tech Lead tách thành các task có thứ tự phụ thuộc\n- `/status` · xem tiến độ\n- `/health` · kiểm tra các agent\n- `/usage` · xem mức dùng token\n- `/plan <câu hỏi>` · hỏi đáp, phân tích (chỉ đọc)\n- `/automode on|off` · bật: tự duyệt plan · tắt: bạn duyệt từng plan\n- `/config` · xem hoặc đổi cấu hình\n- `/approve` · `/revise <góp ý>` · `/reject` · duyệt, nhờ sửa hoặc hủy plan\n- `/clear` · dọn board và trạng thái cũ\n- `/clearlog` · dọn log chạy\n- `/stop` · dừng lại\n- `/resume` · chạy tiếp · `/resume T03` thử lại một task bị chặn\n- `/ship` · đưa lên main\n- `/newroom <tên> <port>` · tạo phòng mới";
 const prompts = new PromptStore();
 const albums = new Map<string, { ctx: Context; text: string; images: ImageRef[]; timer: NodeJS.Timeout }>();
 
@@ -361,7 +361,7 @@ async function handleMessage(ctx: Context, rawText: string, imageRefs: ImageRef[
     return;
   }
   if (images.length && !canAttachImages(command)) {
-    await sendRich(bot.api, ctx.chat!.id, "Ảnh đính kèm dùng được với `/task` và `/revise` thôi nha 🖼 Mình bỏ ảnh đi, lệnh vẫn chạy bình thường.", { message_thread_id: topicId });
+    await sendRich(bot.api, ctx.chat!.id, "Ảnh đính kèm dùng được với `/task`, `/epic` và `/revise` thôi nha 🖼 Mình bỏ ảnh đi, lệnh vẫn chạy bình thường.", { message_thread_id: topicId });
     images = [];
   }
   if (images.length > MAX_IMAGES) {
@@ -699,6 +699,7 @@ bot.catch((err) => console.error("bot error:", err.message));
 if (!DISCOVERY) {
   const menu = [
     { command: "task", description: "Giao việc: /task <checklist>, mỗi dòng một task" },
+    { command: "epic", description: "Giao việc dài nhiều ý: /epic <mô tả>, mình tách thành các task có thứ tự" },
     { command: "auto", description: "Giống /task (tên cũ)" },
     { command: "status", description: "Xem board và tiến độ" },
     { command: "health", description: "Kiểm tra mọi agent có đang chạy không" },
