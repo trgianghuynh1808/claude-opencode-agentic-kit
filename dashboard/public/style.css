@@ -10,6 +10,17 @@
   :root:not([data-theme="dark"]) { --series-1:#2a78d6; --series-2:#eb6834; --series-3:#1baf7a; --series-4:#eda100; --neutral:#8b96ab; --bg:#f5f7fb; --bg2:#fff; --bg3:#eef1f7; --line:#dbe1ec; --text:#1b2231; --dim:#5a667c; --mute:#8b96ab; --term-bg:#0f131a; }
 }
 * { box-sizing: border-box; }
+/* slim, dark scrollbars (the browser default is a wide light frame); the thumb brightens on hover */
+:root { color-scheme: dark; --sb-thumb: #2f3a4f; --sb-hover: #4a5877; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { color-scheme: light; --sb-thumb: #c3cbda; --sb-hover: #9aa6bd; } }
+* { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; }
+*:hover { scrollbar-color: var(--sb-hover) transparent; }
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--sb-thumb); border-radius: 99px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--sb-hover); background-clip: content-box; }
+}
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); }
 button, input, select, textarea { font: inherit; color: inherit; }
 a { color: var(--blue); text-decoration: none; } a:hover { text-decoration: underline; }
