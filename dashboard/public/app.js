@@ -1,4 +1,5 @@
 // Agent Rooms dashboard: vanilla JS, no build. Every string that comes from a room (titles, logs, files) goes through esc().
+import { columns, hbars, hstack, segbar, gantt, legend, table, wireTips, fmtDur, fmtNum, SLOT } from "/charts.js";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -68,6 +69,20 @@ function md(src) {
 // ---------- state ----------
 const S = { projects: [], def: null, meta: null, timers: [], cleanup: [] };
 const repeat = (fn, ms) => { const id = setInterval(() => { if (!document.hidden) fn().catch(() => {}); }, ms); S.timers.push(id); return id; };
+// ---------- real time: the server pushes what changed (Server-Sent Events); the page re-fetches only that ----------
+function setLive(on) { document.body.dataset.live = on ? "on" : "off"; }
+function live(url, handlers) {   // `hello` arrives on every (re)connect, so a dropped connection resyncs by itself
+  const es = new EventSource(url);
+  es.onopen = () => setLive(true); es.onerror = () => setLive(false);
+  if (handlers.change) es.addEventListener("change", (e) => { try { handlers.change(JSON.parse(e.data).topics || []); } catch { /* bad frame */ } });
+  if (handlers.open) es.addEventListener("hello", () => handlers.open());
+  S.cleanup.push(() => es.close());
+  return es;
+}
+const livePage = (name, onTopics) => live(`/api/p/${encodeURIComponent(name)}/events`, { change: onTopics, open: () => onTopics(["*"]) });
+const has = (topics, ...names) => topics.includes("*") || names.some((n) => topics.includes(n));
+const hasLog = (topics) => topics.includes("*") || topics.some((t) => t.startsWith("log:"));
+const quiet = (p) => p && p.catch && p.catch(() => {});
 function resetView() { S.timers.forEach(clearInterval); S.timers = []; S.cleanup.forEach((f) => { try { f(); } catch { /* ignore */ } }); S.cleanup = []; }
 const route = () => { const h = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent); return h; };
 const go = (path) => { location.hash = "#/" + path; };
@@ -90,6 +105,7 @@ function renderSide() {
     <div class="sec-title">${esc(name)}</div>
     <div class="nav">
       <a href="#/p/${encodeURIComponent(name)}/tickets" class="${page === "tickets" ? "active" : ""}">🎫 Tickets</a>
+      <a href="#/p/${encodeURIComponent(name)}/analyze" class="${page === "analyze" ? "active" : ""}">📊 Analyze</a>
       <a href="#/p/${encodeURIComponent(name)}/plans" class="${page === "plans" ? "active" : ""}">📝 Plan &amp; hỏi đáp</a>
       <a href="#/p/${encodeURIComponent(name)}/logs" class="${page === "logs" ? "active" : ""}">📜 Logs</a>
       <a href="#/p/${encodeURIComponent(name)}/config" class="${page === "config" ? "active" : ""}">⚙️ Config &amp; Upgrade</a>
@@ -101,7 +117,7 @@ function renderSide() {
     <div class="sec-title">Projects</div>${projs}
     <button class="btn block ${page === "new" ? "primary" : ""}" data-go="new">＋ Tạo project</button>
     ${nav}
-    <div class="side-foot">${m ? `kit <code>${esc(m.kit_version)}</code><br>bridge Telegram: ${m.bridge_running ? "🟢 chạy" : "⚪ tắt"}` : ""}</div>`;
+    <div class="side-foot"><span class="livebadge"><i></i><span class="on">trực tiếp</span><span class="off">mất kết nối, đang nối lại…</span></span><br>${m ? `kit <code>${esc(m.kit_version)}</code><br>bridge Telegram: ${m.bridge_running ? "🟢 chạy" : "⚪ tắt"}` : ""}</div>`;
 }
 document.addEventListener("click", async (e) => {
   const cl = e.target.closest(".clamp"); if (cl) cl.classList.toggle("open");
@@ -121,6 +137,7 @@ async function render() {
   if (r[0] === "new") return newProjectView(main);
   if (r[0] === "p" && r[1]) {
     if (r[2] === "t" && r[3]) return ticketView(main, r[1], r[3]);
+    if (r[2] === "analyze") return analyzeView(main, r[1]);
     if (r[2] === "plans") return plansView(main, r[1], r[3]);
     if (r[2] === "logs") return logsView(main, r[1], r[3]);
     if (r[2] === "config") return configView(main, r[1]);
@@ -175,7 +192,7 @@ async function ticketsView(main, name) {
     $$("[data-f]", main).forEach((el) => el.addEventListener("click", () => { filter = el.dataset.f; sessionStorage.setItem("tfilter", filter); last = ""; draw(); }));
   };
   try { await draw(); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; }
-  repeat(draw, 4000);
+  livePage(name, (t) => { if (has(t, "board", "task")) quiet(draw()); });
 }
 
 // ---------- ticket detail: agents on the left, a terminal per agent on the right ----------
@@ -191,7 +208,8 @@ function terminal(host) {
     if (b.dataset.t === "wrap") { pre.classList.toggle("wrap"); b.classList.toggle("on"); }
     if (b.dataset.t === "copy") navigator.clipboard.writeText(raw.replace(/\x1b\[[0-9;]*m/g, "")).then(() => toast("Đã sao chép log"), () => toast("Không sao chép được", true));
   });
-  return { title: (t) => { $(".ttl", host).textContent = t; }, set(text, reset) { raw = text; const keep = pre.scrollTop; pre.innerHTML = ansi(text); if (reset || follow) pre.scrollTop = pre.scrollHeight; else pre.scrollTop = keep; }, follow(v) { follow = v; $("[data-t=follow]", host).classList.toggle("on", v); } };
+  return { append(text) { raw += text; if (raw.length > 1500000) { raw = raw.slice(-1000000); pre.innerHTML = ansi(raw); } else pre.insertAdjacentHTML("beforeend", ansi(text)); if (follow) pre.scrollTop = pre.scrollHeight; },
+    title: (t) => { $(".ttl", host).textContent = t; }, set(text, reset) { raw = text; const keep = pre.scrollTop; pre.innerHTML = ansi(text); if (reset || follow) pre.scrollTop = pre.scrollHeight; else pre.scrollTop = keep; }, follow(v) { follow = v; $("[data-t=follow]", host).classList.toggle("on", v); } };
 }
 
 async function ticketView(main, name, tid) {
@@ -246,7 +264,7 @@ async function ticketView(main, name, tid) {
     if (reset) term.follow(true);
   };
   try { await pullInfo(); } catch (e) { $("#dh").innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; return; }
-  repeat(pullInfo, 3000); repeat(() => pullLog(false), 2000);
+  livePage(name, (t) => { if (has(t, "board", "task")) quiet(pullInfo()); if (hasLog(t)) quiet(pullLog(false)); });
 }
 
 // ---------- /plan questions and answers ----------
@@ -268,13 +286,13 @@ async function plansView(main, name, id) {
   };
   const refresh = async () => { const r = await api(`${base}/plans`); const sig = JSON.stringify(r); if (sig === lastSig) return; lastSig = sig; plans = r.plans; if (!sel && plans[0]) { sel = plans[0].id; await loadItem(); } drawList(); };
   try { await refresh(); if (sel) await loadItem(); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
-  repeat(refresh, 5000);
+  livePage(name, (t) => { if (has(t, "plans")) quiet(refresh().then(() => sel && loadItem())); });
 }
 
 // ---------- the log files of the room ----------
 async function logsView(main, name, key) {
   const base = `/api/p/${encodeURIComponent(name)}`;
-  let logs = [], sel = key || sessionStorage.getItem("logkey") || "activity", etag = "", lastSig = "";
+  let logs = [], sel = key || sessionStorage.getItem("logkey") || "activity", lastSig = "";
   const opt = { q: sessionStorage.getItem("log:q") || "", err: sessionStorage.getItem("log:err") === "1", tail: sessionStorage.getItem("log:tail") || "400000", pretty: sessionStorage.getItem("log:pretty") === "1" };
   main.innerHTML = `<div class="page" style="max-width:none"><div class="page-head"><h1>Logs</h1><span class="badge">${esc(name)}</span><span class="grow"></span><span class="chip">log của cả phòng; log theo từng ticket ở chi tiết ticket</span></div>
     <div class="mem" style="grid-template-columns:310px 1fr"><div class="mem-list" id="ll"></div><div class="rightcol">
@@ -290,23 +308,30 @@ async function logsView(main, name, key) {
   const drawList = () => {
     $("#ll").innerHTML = logs.map((l) => `<div class="mfile ${l.key === sel ? "sel" : ""}" data-k="${l.key}"><b>${l.age < 90 ? '<span class="dot work" style="display:inline-block;margin-right:6px"></span>' : ""}${esc(l.name)}</b>
       <small>${esc(l.desc)}</small><small class="t">${kb(l.size)} · ${esc(ago(l.age))}${l.size === 0 ? " · trống" : ""}</small></div>`).join("") || `<div class="empty" style="padding:20px">Chưa có log nào.</div>`;
-    $$("[data-k]", $("#ll")).forEach((el) => el.addEventListener("click", () => { sel = el.dataset.k; sessionStorage.setItem("logkey", sel); etag = ""; history.replaceState(null, "", `#/p/${encodeURIComponent(name)}/logs/${sel}`); drawList(); pull(true); }));
+    $$("[data-k]", $("#ll")).forEach((el) => el.addEventListener("click", () => { sel = el.dataset.k; sessionStorage.setItem("logkey", sel); history.replaceState(null, "", `#/p/${encodeURIComponent(name)}/logs/${sel}`); drawList(); pull(); }));
     $("#ldl").href = `${base}/logfile/${sel}/download`; $("#lprw").style.display = sel === "usage" ? "" : "none";
   };
-  const pull = async (reset = false) => {
+  let es = null, placeholder = false, shown = 0;
+  const title = (l, size) => term.title(`${l.name} · ${kb(size || l.size || 0)}${opt.q || opt.err ? ` · lọc: ${shown} dòng` : ` · ${shown} dòng`}`);
+  const pull = () => {   // a stream: the end of the file first (init), then every new line the server sees (append)
+    if (es) es.close();
     const l = logs.find((x) => x.key === sel); if (!l) { term.title("không có log"); term.set("", true); return; }
-    const qs = new URLSearchParams({ tail: opt.tail, q: opt.q, err: opt.err ? "1" : "0", pretty: opt.pretty ? "1" : "0", etag: reset ? "" : etag });
-    const r = await api(`${base}/logfile/${sel}?${qs}`); if (r.unchanged) return; etag = r.etag;
-    const filt = opt.q || opt.err ? ` · lọc: ${r.shown}/${r.lines} dòng` : ` · ${r.lines ?? 0} dòng`;
-    term.title(`${l.name} · ${kb(r.size || 0)}${r.from_start === false ? " · chỉ hiện phần cuối" : ""}${filt}`);
-    term.set(r.text || (opt.q || opt.err ? "(không có dòng nào khớp)" : "(trống)"), reset); if (reset) term.follow(true);
+    const qs = new URLSearchParams({ tail: opt.tail, q: opt.q, err: opt.err ? "1" : "0", pretty: opt.pretty ? "1" : "0" });
+    es = new EventSource(`${base}/logstream/${sel}?${qs}`);
+    es.onopen = () => setLive(true); es.onerror = () => setLive(false);
+    es.addEventListener("init", (e) => { const r = JSON.parse(e.data); shown = r.shown ?? 0; placeholder = !r.text; title(l, r.size);
+      term.set(r.text || (opt.q || opt.err ? "(chưa có dòng nào khớp; dòng mới sẽ hiện ở đây)" : "(trống)"), true); term.follow(true); });
+    es.addEventListener("append", (e) => { const r = JSON.parse(e.data); if (placeholder) { term.set("", true); placeholder = false; } shown += (r.text.match(/\n/g) || []).length; term.append(r.text); title(l, r.size); });
+    es.addEventListener("reset", () => pull());
   };
+  S.cleanup.push(() => es && es.close());
   const reload = async () => { const r = await api(`${base}/logs`); const sig = JSON.stringify(r.logs.map((x) => [x.key, x.size, Math.floor(x.age / 30)])); if (sig === lastSig) return; lastSig = sig; logs = r.logs; if (!logs.some((x) => x.key === sel) && logs[0]) sel = logs[0].key; drawList(); };
   let tmr; const changed = () => { opt.q = $("#lq").value; opt.err = $("#lerr").checked; opt.pretty = $("#lpr").checked; opt.tail = $("#ltail").value;
-    sessionStorage.setItem("log:q", opt.q); sessionStorage.setItem("log:err", opt.err ? "1" : "0"); sessionStorage.setItem("log:pretty", opt.pretty ? "1" : "0"); sessionStorage.setItem("log:tail", opt.tail); etag = ""; pull(true).catch((e) => toast(e.message, true)); };
+    sessionStorage.setItem("log:q", opt.q); sessionStorage.setItem("log:err", opt.err ? "1" : "0"); sessionStorage.setItem("log:pretty", opt.pretty ? "1" : "0"); sessionStorage.setItem("log:tail", opt.tail); pull(); };
   $("#lq").addEventListener("input", () => { clearTimeout(tmr); tmr = setTimeout(changed, 300); }); ["#lerr", "#lpr", "#ltail"].forEach((x) => $(x).addEventListener("change", changed));
-  try { await reload(); drawList(); await pull(true); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
-  repeat(reload, 5000); repeat(() => pull(false), 2000);
+  try { await reload(); drawList(); pull(); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
+  livePage(name, (t) => { if (hasLog(t)) quiet(reload()); });   // sizes and "mấy phút trước" of the list; the open log streams by itself
+  S.timers.push(setInterval(drawList, 20000));
 }
 
 // ---------- config & upgrade ----------
@@ -370,7 +395,7 @@ async function configView(main, name) {
     });
   };
   try { await Promise.all([drawUp(), drawCfg(), drawSh()]); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
-  repeat(drawUp, 15000);
+  livePage(name, (t) => { if (has(t, "board", "config", "task")) quiet(drawUp()); if (has(t, "config") && !$("#cf").contains(document.activeElement)) quiet(drawCfg()); });
 }
 
 // A job's output, polled, into a terminal. Resolves when it ends.
@@ -399,8 +424,8 @@ async function memoryView(main, name) {
     $$("[data-f]", $("#ml")).forEach((el) => el.addEventListener("click", () => open(el.dataset.f)));
   };
   const reload = async () => { const r = await api(`${base}/memory`); files = r.files; dir = r.dir; drawList(); };
-  const open = async (n) => {
-    if (dirty() && !confirm("Bạn có thay đổi chưa lưu. Bỏ qua và mở file khác?")) return;
+  const open = async (n, force = false) => {
+    if (!force && dirty() && !confirm("Bạn có thay đổi chưa lưu. Bỏ qua và mở file khác?")) return;
     const f = await api(`${base}/memory/file?name=${encodeURIComponent(n)}`); cur = n; orig = f.content; mtime = f.mtime; drawList();
     $("#ed").innerHTML = `<div class="bar"><b class="mono">${esc(n)}</b><span class="dirty" id="dm"></span><span style="flex:1"></span><button class="btn" id="rv">Hoàn tác</button><button class="btn danger" id="dl2">Xoá</button><button class="btn primary" id="sv">Lưu (⌘/Ctrl+S)</button></div><textarea id="ta" spellcheck="false"></textarea>`;
     $("#ta").value = f.content;
@@ -419,6 +444,12 @@ async function memoryView(main, name) {
   });
   const warn = (e) => { if (dirty()) { e.preventDefault(); e.returnValue = ""; } };
   window.addEventListener("beforeunload", warn); S.cleanup.push(() => window.removeEventListener("beforeunload", warn));
+  livePage(name, async (t) => {   // Claude writes memory too: follow the folder
+    if (!has(t, "memory") || t.includes("*")) return;
+    try { await reload(); if (!cur) return; const f = files.find((x) => x.name === cur);
+      if (!f) { toast(`${cur} đã bị xoá ở nơi khác`, true); return; }
+      if (f.mtime !== mtime) { if (dirty()) toast(`${cur} vừa được sửa ở nơi khác. Lưu sẽ bị từ chối đến khi bạn tải lại (đóng rồi mở file).`, true); else { await open(cur, true); toast(`${cur} vừa được cập nhật`); } } } catch { /* offline */ }
+  });
   try { await reload(); if (files.length) await open(files[0].name); else $("#ed").innerHTML = `<div class="empty">Chưa có file memory. Tạo file mới ở bên trái.<br><small>(thư mục: <code>${esc(dir)}</code>)</small></div>`; } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; }
 }
 
@@ -451,9 +482,165 @@ async function newProjectView(main) {
   });
 }
 
+// ---------- analyze: criteria computed from the logs, as charts. The only page that long-polls (the server holds the request until the logs change). ----------
+const KIND_NAME = { plan: "Lên plan", verify: "Verify, review, merge", ask: "Hỏi đáp /plan", split: "Tách task", other: "Việc khác" };
+const prettyKey = (k) => k.replace(/^claude:/, "Claude · ").replace(/^opencode:/, "OpenCode · ").replace(/:\?$/, "");
+async function analyzeView(main, name) {
+  const base = `/api/p/${encodeURIComponent(name)}`;
+  let range = sessionStorage.getItem("an:range") || "7d", hash = "", data = null, alive = true, ctl = null, gen = 0, tbl = new Set(JSON.parse(sessionStorage.getItem("an:tbl") || "[]"));
+  S.cleanup.push(() => { alive = false; if (ctl) ctl.abort(); });
+  main.innerHTML = `<div class="page" id="anp" style="max-width:1240px"><div class="page-head"><h1>Analyze</h1><span class="badge">${esc(name)}</span><span class="grow"></span>
+      <span class="chip" id="anstat">đang tải…</span></div>
+    <div class="filters" id="anfilters">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
+    <div id="anbody" class="anbody"></div></div>`;
+  const root = $("#anp"); wireTips(root);
+  const body = $("#anbody");
+  const setFilters = () => $$("[data-r]", root).forEach((b) => b.classList.toggle("on", b.dataset.r === range));
+  setFilters();
+  const status = (txt, bad) => { const el = $("#anstat"); if (el) { el.textContent = txt; el.classList.toggle("warn", !!bad); } };
+  const tile = (label, value, sub, cls = "") => `<div class="card tile ${cls}"><span class="tl">${label}</span><b>${value}</b>${sub ? `<span class="ts">${sub}</span>` : ""}</div>`;
+  const card = (id, title, sub, wide) => `<section class="vcard ${wide ? "wide" : ""}"><header><div><h3>${title}</h3><p>${sub}</p></div><button class="btn small" data-tbl="${id}" title="Xem bảng số liệu">⊞ bảng</button></header>
+    <div class="cbody" id="b-${id}" ${tbl.has(id) ? "hidden" : ""}></div><div class="ctable" id="t-${id}" ${tbl.has(id) ? "" : "hidden"}></div></section>`;
+  const hh = (sec) => (sec / 3600).toFixed(1);
+  const STAGE = { plan: SLOT[0], code: SLOT[1], verify: SLOT[2], lost: "var(--neutral)" };
+
+  const draw = () => {
+    const d = data, k = d.kpis; const y = main.scrollTop;
+    const lastT = d.tickets.slice(-40), ganttT = d.tickets.slice(-16);
+    body.innerHTML = `
+      <div class="tiles">
+        <div class="card hero"><span class="tl">Ticket đã merge</span><b>${k.merged}</b><span class="ts">${k.open ? `${k.open} đang mở` : "không có ticket đang mở"}</span></div>
+        ${tile("Lead time trung vị", k.median_lead ? fmtDur(k.median_lead) : "–", "bắt đầu plan đến merge")}
+        ${tile("Verify đạt lần đầu", k.first_pass_pct == null ? "–" : k.first_pass_pct + "%", `${k.fix_cycles} vòng sửa`)}
+        ${tile("Token (input mới + output)", fmtNum(k.tokens), `chi phí Claude ≈ $${k.cost_usd} (giá API)`)}
+        ${tile("Thời gian chết", k.dead_s ? fmtDur(k.dead_s) : "0", "OpenCode im lặng ≥ 10 phút + lượt nghi ngờ", k.dead_s > 3600 ? "bad" : "")}
+        ${tile("Cảnh báo daemon", `${k.warnings + k.blocks}`, `${k.warnings} ⚠ · ${k.blocks} ⛔`, k.blocks ? "bad" : "")}
+      </div>
+      <section class="vcard wide insights"><header><div><h3>Nhận xét tự động</h3><p>rút ra từ số liệu bên dưới, chỉ khi có đủ dữ liệu</p></div></header>
+        <ul class="ins">${d.insights.map((i) => `<li class="${i.level}"><span class="ii">${{ good: "✓", warn: "⚠", info: "ℹ" }[i.level] || "ℹ"}</span><span>${esc(i.text)}</span></li>`).join("")}</ul></section>
+      <div class="vgrid">
+        ${card("lead", "Lead time mỗi ticket", `${d.tickets.length > 40 ? "40 ticket gần nhất · " : ""}đơn vị: <span id="leadunit"></span>. Cột cao bất thường thường là thời gian chết, không phải việc khó`, true)}
+        ${card("share", "Thời gian đi đâu", "tỷ lệ trên các ticket đã merge")}
+        ${card("thr", "Ticket merge mỗi ngày", "số ticket")}
+        ${card("gantt", "Ticket trên trục thời gian", `${ganttT.length} ticket gần nhất. Khung đỏ là OpenCode im lặng ≥ 10 phút`, true)}
+        ${card("tok", "Token mỗi ngày theo engine và model", "input mới + output, không tính cache", true)}
+        ${card("cost", "Chi phí Claude theo loại lượt", "giá API; gói thuê bao không bị tính theo token")}
+        ${card("eng", "So sánh engine lên plan", "mỗi chỉ số một thang riêng, thanh ngắn hơn là tốt hơn", true)}
+        ${card("dev", "Tốc độ Dev theo model", "phút đang làm trên mỗi bước plan, không tính đoạn đứng im")}
+        ${card("exp", "Mức khám phá của Tech Lead", "tool call trung bình mỗi lượt")}
+        ${card("warn", "Cảnh báo theo ngày", "⚠ lỗi một lượt, ⛔ dừng khẩn")}
+        ${card("gaps", "Thời gian chết (chi tiết)", "đoạn im lặng ≥ 10 phút, và lượt gọi có thời gian mỗi lượt bất thường", true)}
+        ${card("heavy", "Các lượt Tech Lead nặng nhất", "nhiều tool call nhất (đọc nhiều file thường do Ngữ cảnh mỏng)")}
+      </div>
+      <details class="vcard wide crit"><summary>Tiêu chí đo và nguồn dữ liệu (${d.criteria.length})</summary><div class="critlist">${d.criteria.map((c) => `<div><b>${esc(c.title)}</b><p>${esc(c.what)}</p><small>nguồn: ${esc(c.source)}</small></div>`).join("")}</div>
+        <p class="dim" style="margin:10px 0 0">Dữ liệu: ${d.sources.manager_events} sự kiện daemon, ${d.sources.usage_rows} lượt gọi trong usage.log, ${d.sources.runs} lượt OpenCode, ${d.sources.tool_calls} lượt có tool log${d.since ? `, từ ${esc(d.since)}` : ""}. Log bị <code>/clearlog</code> thì phần cũ không còn để phân tích.</p></details>`;
+
+    const tables = {};
+    // lead time per ticket
+    const big = Math.max(...lastT.map((t) => t.lead), 0), unit = big < 7200 ? 60 : 3600, uname = unit === 60 ? "phút" : "giờ";
+    $("#leadunit").textContent = uname;
+    columns($("#b-lead"), lastT.map((t) => ({ label: t.id, title: t.id })), [
+      { key: "plan", label: "Plan", color: STAGE.plan, values: lastT.map((t) => t.plan / unit) }, { key: "code", label: "Code (đang làm)", color: STAGE.code, values: lastT.map((t) => t.code / unit) },
+      { key: "verify", label: "Verify", color: STAGE.verify, values: lastT.map((t) => t.verify / unit) }, { key: "lost", label: "Đứng im / chờ", color: STAGE.lost, values: lastT.map((t) => t.lost / unit) }],
+      { yFmt: (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1)), height: 250, aria: "lead time mỗi ticket, cột chồng",
+        tipFor: (i) => { const t = lastT[i]; return { title: `${t.id} · ${fmtDur(t.lead)}`, note: t.title.slice(0, 100), rows: [{ label: "Plan", color: STAGE.plan, value: fmtDur(t.plan) }, { label: "Code (đang làm)", color: STAGE.code, value: fmtDur(t.code) }, { label: "Verify", color: STAGE.verify, value: fmtDur(t.verify) }, { label: "Đứng im / chờ", color: STAGE.lost, value: fmtDur(t.lost) }, ...(t.fix_cycles ? [{ label: "vòng sửa", value: String(t.fix_cycles) }] : [])] }; },
+        onClick: (i) => go(`p/${encodeURIComponent(name)}/t/${lastT[i].id}`) });
+    $("#b-lead").insertAdjacentHTML("afterbegin", legend([{ label: "Plan", color: STAGE.plan }, { label: "Code (đang làm)", color: STAGE.code }, { label: "Verify", color: STAGE.verify }, { label: "Đứng im / chờ", color: STAGE.lost }]));
+    tables.lead = table(["Ticket", "Lead", "Plan", "Code", "Verify", "Đứng im/chờ", "Vòng sửa"], lastT.map((t) => [t.id, fmtDur(t.lead), fmtDur(t.plan), fmtDur(t.code), fmtDur(t.verify), fmtDur(t.lost), t.fix_cycles]));
+    // time share
+    const sh = d.share;
+    segbar($("#b-share"), [{ label: "Plan", value: sh.plan, color: STAGE.plan }, { label: "Code", value: sh.code, color: STAGE.code }, { label: "Verify", value: sh.verify, color: STAGE.verify, ink: "#0b0b0b" }, { label: "Đứng im / chờ", value: sh.lost, color: STAGE.lost }], { aria: "tỷ lệ thời gian" });
+    const tot = sh.plan + sh.code + sh.verify + sh.lost;
+    tables.share = table(["Phần", "Thời gian", "Tỷ lệ"], [["Plan", sh.plan], ["Code", sh.code], ["Verify", sh.verify], ["Đứng im / chờ", sh.lost]].map(([l, v]) => [l, fmtDur(v), tot ? Math.round((100 * v) / tot) + "%" : "0%"]));
+    // throughput
+    columns($("#b-thr"), d.throughput.map((x) => ({ label: x.day.slice(5).replace("-", "/"), title: x.day })), [{ key: "m", label: "Ticket merge", color: SLOT[0], values: d.throughput.map((x) => x.merged) }],
+      { yFmt: (v) => String(Math.round(v)), height: 200, aria: "ticket merge mỗi ngày" });
+    tables.thr = table(["Ngày", "Ticket merge"], d.throughput.map((x) => [x.day, x.merged]));
+    // gantt
+    gantt($("#b-gantt"), ganttT.map((t) => ({ id: t.id, title: t.title, segs: t.segs, gaps: t.gaps })), STAGE);
+    tables.gantt = table(["Ticket", "Bắt đầu", "Kết thúc", "Lead", "Im lặng"], ganttT.map((t) => [t.id, new Date(t.start * 1000).toLocaleString("vi-VN"), new Date(t.end * 1000).toLocaleString("vi-VN"), fmtDur(t.lead), fmtDur(t.idle)]));
+    // tokens per day: up to 4 series by entity; the rest folds into "Khác"
+    const ser = d.tokens.series.slice(0, 4).map((x, i) => ({ key: x.key, label: prettyKey(x.key), color: SLOT[i], values: x.values }));
+    if (d.tokens.series.length > 4) ser.push({ key: "other", label: "Khác", color: "var(--neutral)", values: d.tokens.days.map((_, j) => d.tokens.series.slice(4).reduce((a, x) => a + x.values[j], 0)) });
+    columns($("#b-tok"), d.tokens.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), ser, { yFmt: fmtNum, height: 230, aria: "token mỗi ngày" });
+    if (ser.length > 1) $("#b-tok").insertAdjacentHTML("afterbegin", legend(ser.map((x) => ({ label: x.label, color: x.color }))));
+    tables.tok = table(["Ngày", ...ser.map((x) => x.label)], d.tokens.days.map((x, j) => [x, ...ser.map((q) => fmtNum(q.values[j]))]));
+    // cost by kind
+    const ck = Object.entries(d.cost.by_kind);
+    hbars($("#b-cost"), ck.map(([kk, v]) => ({ label: KIND_NAME[kk] || kk, value: v, text: `$${v}`, color: SLOT[0] })), { aria: "chi phí Claude theo loại lượt" });
+    tables.cost = table(["Loại lượt", "Chi phí (giá API)"], ck.map(([kk, v]) => [KIND_NAME[kk] || kk, `$${v}`]));
+    // plan engines: three metrics, three scales (never one shared axis)
+    const eng = d.plan_engines.filter((e) => e.n >= 2 && e.avg_ctx > 0).sort((a, b) => b.n - a.n).slice(0, 3), ec = (i) => SLOT[i];
+    const engHost = $("#b-eng");
+    if (!eng.length) engHost.innerHTML = `<div class="empty small">Cần ít nhất 2 lượt lên plan có dữ liệu usage để so sánh.</div>`;
+    else {
+      engHost.innerHTML = legend(eng.map((e, i) => ({ label: `${prettyKey(e.key)} (${e.n} lượt)`, color: ec(i) }))) + `<div class="mini"><div><h4>Thời gian (trung vị)</h4><div id="e1"></div></div><div><h4>Số lượt (trung bình)</h4><div id="e2"></div></div><div><h4>Ngữ cảnh đưa vào, cả cache (trung bình)</h4><div id="e3"></div></div></div>`;
+      const mk = (id, f, fmtv, unit) => hbars($(id), eng.map((e, i) => ({ label: prettyKey(e.key).replace(/^.*· /, ""), value: f(e), text: fmtv(f(e)), color: ec(i), tip: { title: prettyKey(e.key), rows: [{ label: unit, value: fmtv(f(e)), color: ec(i) }, { label: "số lượt plan", value: String(e.n) }] } })), { labelW: 110 });
+      mk("#e1", (e) => e.median_s, fmtDur, "thời gian"); mk("#e2", (e) => e.avg_turns, (v) => String(v), "lượt"); mk("#e3", (e) => e.avg_ctx, fmtNum, "token");
+    }
+    tables.eng = table(["Engine:model", "Lượt plan", "Trung vị", "Trung bình", "Lượt TB", "Token vào mới TB", "Ngữ cảnh TB", "Token ra TB"], d.plan_engines.map((e) => [prettyKey(e.key), e.n, fmtDur(e.median_s), fmtDur(e.avg_s), e.avg_turns, fmtNum(e.avg_in), fmtNum(e.avg_ctx), fmtNum(e.avg_out)]));
+    // dev speed
+    hbars($("#b-dev"), d.dev_models.map((m) => ({ label: m.model.replace(/^opencode-go\//, ""), value: m.min_per_step, text: `${m.min_per_step} phút/bước`, color: SLOT[0],
+      tip: { title: m.model, rows: [{ label: "phút mỗi bước", value: String(m.min_per_step), color: SLOT[0] }, { label: "số bước", value: String(m.steps) }, { label: "số lượt chạy", value: String(m.runs) }, { label: "đang làm", value: fmtDur(m.active_s) }] } })), { labelW: 150, aria: "tốc độ Dev theo model" });
+    tables.dev = table(["Model", "Phút/bước", "Bước", "Lượt chạy", "Đang làm", "Tổng (cả im lặng)"], d.dev_models.map((m) => [m.model, m.min_per_step, m.steps, m.runs, fmtDur(m.active_s), fmtDur(m.total_s)]));
+    // exploration
+    const G = [["Đọc", SLOT[0]], ["Tìm", SLOT[1]], ["Lệnh", SLOT[2]], ["Ghi", SLOT[3]], ["Khác", "var(--neutral)"]];
+    const nm = { plan: "Lên plan", verify: "Verify", ask: "Hỏi đáp", split: "Tách task" };
+    hstack($("#b-exp"), d.explore.map((e) => ({ label: nm[e.kind] || e.kind, total: e.avg_total, totalText: String(e.avg_total), parts: G.map(([g, c]) => ({ key: g, label: g, color: c, value: e.avg[g] || 0 })),
+      tip: { title: `${nm[e.kind] || e.kind} · ${e.calls} lượt`, rows: G.map(([g, c]) => ({ label: g, color: c, value: String(e.avg[g] || 0) })), note: `trung bình ${e.avg_total} tool call mỗi lượt` } })), { aria: "mức khám phá" });
+    if (d.explore.length) $("#b-exp").insertAdjacentHTML("afterbegin", legend(G.map(([g, c]) => ({ label: g, color: c }))));
+    tables.exp = table(["Loại lượt", "Số lượt", "Tool call TB", ...G.map(([g]) => g)], d.explore.map((e) => [nm[e.kind] || e.kind, e.calls, e.avg_total, ...G.map(([g]) => e.avg[g] || 0)]));
+    // warnings per day
+    const wd = d.warnings;
+    columns($("#b-warn"), wd.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), [{ key: "w", label: "⚠ cảnh báo", color: "var(--warn)", values: wd.series[0].values }, { key: "b", label: "⛔ dừng khẩn", color: "var(--crit)", values: wd.series[1].values }],
+      { yFmt: (v) => String(Math.round(v)), height: 190, aria: "cảnh báo theo ngày" });
+    $("#b-warn").insertAdjacentHTML("afterbegin", legend([{ label: "cảnh báo", color: "var(--warn)", icon: "⚠" }, { label: "dừng khẩn", color: "var(--crit)", icon: "⛔" }]));
+    tables.warn = table(["Lúc", "Mức", "Nội dung"], wd.recent.map((w) => [w.when, w.mark, w.text]));
+    // dead time + heaviest calls: tables by nature
+    $("#b-gaps").innerHTML = table(["Ticket", "Bắt đầu", "Im lặng", "Loại", "Ở đâu"], d.gaps.map((g) => [g.ticket || "–", new Date(g.start * 1000).toLocaleString("vi-VN"), fmtDur(g.dur), g.kind === "run" ? "OpenCode im lặng" : "lượt gọi nghi máy ngủ", g.where]));
+    tables.gaps = $("#b-gaps").innerHTML;
+    $("#b-heavy").innerHTML = table(["Lượt", "Lúc", "Tool call", "Nhiều nhất"], d.heaviest.map((h) => [h.label, h.when, h.total, h.top]));
+    tables.heavy = $("#b-heavy").innerHTML;
+
+    for (const id of Object.keys(tables)) if (id !== "gaps" && id !== "heavy") $(`#t-${id}`).innerHTML = tables[id];
+    $("#t-gaps").innerHTML = tables.gaps; $("#t-heavy").innerHTML = tables.heavy;
+    $$("[data-tbl]", body).forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.tbl, on = tbl.has(id) ? (tbl.delete(id), false) : (tbl.add(id), true);
+      $(`#b-${id}`).hidden = on; $(`#t-${id}`).hidden = !on; b.classList.toggle("on", on); sessionStorage.setItem("an:tbl", JSON.stringify([...tbl]));
+    }));
+    $$("[data-tbl]", body).forEach((b) => b.classList.toggle("on", tbl.has(b.dataset.tbl)));
+    main.scrollTop = y;
+  };
+
+  // long polling: the server holds the request until the logs change (or ~25 s), then answers; we ask again at once
+  const loop = async () => {
+    const my = ++gen;
+    while (alive && my === gen) {
+      try {
+        ctl = new AbortController();
+        const r = await fetch(`${base}/analyze?range=${range}${hash ? `&wait=${hash}` : ""}`, { headers: { "x-kit": "1" }, cache: "no-store", signal: ctl.signal });
+        const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+        if (my !== gen) return;
+        status(`cập nhật ${d.now.slice(11)} · long polling`);
+        if (d.unchanged) { hash = d.hash; continue; }
+        data = d; hash = d.hash; body.classList.remove("reloading"); draw();
+      } catch (e) { if (e.name === "AbortError" || !alive || my !== gen) return; status("mất kết nối, thử lại…", true); await new Promise((res) => setTimeout(res, 3000)); }
+    }
+  };
+  $("#anfilters").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return;
+    range = b.dataset.r; sessionStorage.setItem("an:range", range); hash = ""; setFilters(); body.classList.add("reloading"); if (ctl) ctl.abort(); loop();   // refetch keeps the frame: the old charts stay, dimmed
+  });
+  let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => data && draw(), 200); };
+  window.addEventListener("resize", onResize); S.cleanup.push(() => window.removeEventListener("resize", onResize));
+  loop();
+}
+
 // ---------- boot ----------
 (async () => {
   try { S.meta = await api("/api/meta"); } catch (e) { $("#main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   await render();
-  setInterval(async () => { if (document.hidden) return; try { await loadProjects(); S.meta = await api("/api/meta"); renderSide(); } catch { /* offline */ } }, 8000);
+  const gs = new EventSource("/api/events");   // project list: who runs, who is working, pushed
+  gs.onopen = () => setLive(true); gs.onerror = () => setLive(false);
+  let busy = false; gs.addEventListener("projects", async () => { if (busy) return; busy = true; try { await loadProjects(); S.meta = await api("/api/meta"); renderSide(); } catch { /* offline */ } finally { busy = false; } });
 })();

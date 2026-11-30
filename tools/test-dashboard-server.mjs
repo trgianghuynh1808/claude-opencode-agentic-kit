@@ -85,6 +85,80 @@ check("the other project has no such log (no cross-project reads)", (await get("
 check("/plan questions are listed and readable", J(await get("/api/p/alpha/plans")).plans[0].id === "20261130-100348" && J(await get("/api/p/alpha/plans/20261130-100348")).answer === "đáp");
 check("a plan id that is not a timestamp is not routed", (await get("/api/p/alpha/plans/..%2f..%2fx")).status === 404);
 
+// ---- real time: Server-Sent Events, log streaming, long polling
+function sse(p, onEvent) {
+  const req = http.request({ host: "127.0.0.1", port: PORT, path: p, headers: H }, (res) => {
+    res.setEncoding("utf8"); let buf = "";
+    res.on("data", (c) => { buf += c; let i; while ((i = buf.indexOf("\n\n")) >= 0) { const block = buf.slice(0, i); buf = buf.slice(i + 2); const ev = (block.match(/^event: (.*)$/m) || [])[1]; const dat = (block.match(/^data: (.*)$/m) || [])[1]; if (ev) { try { onEvent(ev, JSON.parse(dat)); } catch { /* partial */ } } } });
+  });
+  req.on("error", () => {}); req.end();
+  return { close: () => req.destroy(), status: new Promise((r) => req.on("response", (x) => r(x.statusCode))) };
+}
+const until = async (fn, ms = 5000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await new Promise((r) => setTimeout(r, 60)); } return false; };
+console.log("real time (SSE, stream, long poll):");
+check("the event stream needs the token too", (await raw({ path: "/api/p/alpha/events" })).status === 401 && (await raw({ path: "/api/events" })).status === 401);
+const seen = [];
+const ev = sse("/api/p/alpha/events", (e, d) => seen.push([e, d]));
+check("a page subscribes and gets hello", await until(() => seen.some(([e]) => e === "hello")));
+const topicsSeen = () => seen.filter(([e]) => e === "change").flatMap(([, d]) => d.topics);
+fs.appendFileSync(path.join(pa, ".agents", "board.md"), "- [2026-11-30 10:00] T01: một dòng log\n");
+check("a board change is pushed as the topic 'board'", await until(() => topicsSeen().includes("board")));
+fs.appendFileSync(path.join(pa, ".agents", "logs", "ops.log"), "thêm dòng\n");
+check("a log change is pushed as 'log:<name>'", await until(() => topicsSeen().includes("log:ops")));
+fs.writeFileSync(path.join(pa, ".agents", "plan", "20261130-110000.question.md"), "hỏi tiếp\n");
+check("a new /plan question is pushed as 'plans'", await until(() => topicsSeen().includes("plans")));
+fs.writeFileSync(path.join(pa, ".agents", "tasks", "t.md"), "# x\n");
+check("a task file change is pushed as 'task'", await until(() => topicsSeen().includes("task")));
+fs.writeFileSync(path.join(pa, ".agents", "screenshots-ignored.png"), "x");
+await new Promise((r) => setTimeout(r, 500));
+check("files nobody shows are not pushed", !topicsSeen().includes("screenshots-ignored.png") && topicsSeen().every((t) => ["board", "task", "config", "plans", "memory"].includes(t) || t.startsWith("log:")));
+const burst0 = seen.filter(([e]) => e === "change").length;
+for (let i = 0; i < 8; i++) fs.appendFileSync(path.join(pa, ".agents", "logs", "ops.log"), `burst ${i}\n`);
+await new Promise((r) => setTimeout(r, 700));
+check("a burst of writes is coalesced into very few events", seen.filter(([e]) => e === "change").length - burst0 <= 2);
+const memSeen = []; const evm = sse("/api/p/beta/events", (e, d) => { if (e === "change") memSeen.push(...d.topics); });
+const memBeta = path.join(T, "home", ".claude", "projects", pb.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+await new Promise((r) => setTimeout(r, 300)); fs.mkdirSync(memBeta, { recursive: true });
+check("Claude's memory folder appearing later is noticed (memory topic)", await until(() => (fs.writeFileSync(path.join(memBeta, "x.md"), String(Date.now())), memSeen.includes("memory")), 9000));
+evm.close();
+ev.close();
+
+const gl = []; const gs = sse("/api/events", (e) => gl.push(e));
+await until(() => gl.includes("hello")); await new Promise((r) => setTimeout(r, 400)); const g0 = gl.filter((x) => x === "projects").length;
+fs.appendFileSync(path.join(pb, ".agents", "board.md"), "- [2026-11-30 10:01] một dòng\n");
+check("the project list is pushed when a board changes", await until(() => gl.filter((x) => x === "projects").length > g0));
+gs.close();
+
+const logEvents = []; const ls = sse("/api/p/alpha/logstream/ops?tail=100000", (e, d) => logEvents.push([e, d]));
+check("a log stream starts with the end of the file", await until(() => logEvents.some(([e, d]) => e === "init" && d.text.includes("lỗi hai"))));
+fs.appendFileSync(path.join(pa, ".agents", "logs", "ops.log"), "dòng mới 1\ndòng mới 2\n");
+check("then every new line is pushed", await until(() => logEvents.filter(([e]) => e === "append").map(([, d]) => d.text).join("").includes("dòng mới 2")));
+const half = logEvents.length; fs.appendFileSync(path.join(pa, ".agents", "logs", "ops.log"), "chưa xong dòng");
+await new Promise((r) => setTimeout(r, 600));
+check("an unfinished line is held back until its newline arrives", !logEvents.slice(half).some(([e, d]) => e === "append" && d.text.includes("chưa xong")));
+fs.appendFileSync(path.join(pa, ".agents", "logs", "ops.log"), " rồi\n");
+check("...and then pushed whole", await until(() => logEvents.some(([e, d]) => e === "append" && d.text.includes("chưa xong dòng rồi"))));
+ls.close();
+const fl = []; const fs2 = sse("/api/p/alpha/logstream/ops?tail=100000&err=1", (e, d) => fl.push([e, d]));
+await until(() => fl.some(([e]) => e === "init"));
+fs.appendFileSync(path.join(pa, ".agents", "logs", "ops.log"), "bình thường\nlỗi thật sự\nvẫn bình thường\n");
+check("the stream applies the filter (only errors)", await until(() => fl.some(([e, d]) => e === "append" && d.text.includes("lỗi thật sự"))) && !fl.some(([e, d]) => e === "append" && d.text.includes("bình thường")));
+fs2.close();
+check("an unknown log cannot be streamed", (await get("/api/p/alpha/logstream/..%2f..%2fx")).status !== 200 && (await get("/api/p/alpha/logstream/nope")).status === 400);
+
+// analyze: long polling
+fs.appendFileSync(path.join(pa, ".agents", "logs", "manager.log"), "[2026-11-30 08:00:00] ▶ techlead: T01 lên plan [sonnet]\n[2026-11-30 08:02:00] ✔ techlead: T01 lên plan\n");
+const a1 = J(await get("/api/p/alpha/analyze?range=all"));
+check("analyze answers at once the first time, with a hash and the criteria", typeof a1.hash === "string" && a1.hash.length > 8 && a1.criteria.length >= 8 && a1.tickets.some((t) => t.id === "T01"));
+const t0 = Date.now(); const a2 = J(await get(`/api/p/alpha/analyze?range=all&wait=${a1.hash}&timeout=1500`));
+check("long poll: with the same hash it waits, then says unchanged", a2.unchanged === true && Date.now() - t0 >= 1300);
+const pending = get(`/api/p/alpha/analyze?range=all&wait=${a1.hash}&timeout=20000`); const t1 = Date.now();
+await new Promise((r) => setTimeout(r, 600));
+fs.appendFileSync(path.join(pa, ".agents", "logs", "manager.log"), "[2026-11-30 09:00:00] ▶ techlead: T01 verify, review, merge [sonnet]\n[2026-11-30 09:05:00] ✔ techlead: T01 verify, review, merge\n");
+const a3 = J(await pending);
+check("long poll: it returns as soon as a log changes the result", a3.hash && a3.hash !== a1.hash && Date.now() - t1 < 8000);
+check("an invalid range falls back to 7d", J(await get("/api/p/alpha/analyze?range=../x")).range === "7d");
+
 console.log("memory:");
 const enc = pa.replace(/[^A-Za-z0-9]/g, "-"); const memDir = path.join(T, "home", ".claude", "projects", enc, "memory");
 check("no memory yet: the list says the folder does not exist", J(await get("/api/p/alpha/memory")).exists === false);

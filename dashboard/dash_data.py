@@ -12,6 +12,7 @@ Run with the PROJECT ROOT as the working directory (the server does that):
   dash_data.py readiness                   can `kit upgrade` run now, and why not
   dash_data.py logs                        the log files of the room (size, age) that exist
   dash_data.py logfile <key> <tail_bytes> <etag> <query> <only_errors 0|1> <pretty 0|1>   the end of one log, filtered
+  dash_data.py analyze <24h|7d|30d|all>     criteria computed from the logs (dashboard/analyze.py): lead time, throughput, tokens, plan engines, ...
   dash_data.py plans                       the /plan questions asked in Telegram (newest first)
   dash_data.py plan-item <id>              one /plan question with its answer and the findings of the Tech Lead
 
@@ -92,19 +93,26 @@ def kind_of(label):
     return "other"
 
 
+def parse_event(line):
+    """One manager.log line -> event dict, or None when it is not about a ticket."""
+    m = EV_RE.match(line)
+    if not m:
+        return None
+    rest = m.group(5)
+    eng = re.search(r"\[opencode ([^\]]+)\]", rest)
+    model = re.search(r"\[([a-z0-9.-]+)\]", rest)
+    label = re.sub(r"\s*\[.*$", "", rest).strip()
+    return {"tid": m.group(4), "ts": epoch(m.group(1)), "when": m.group(1), "mark": m.group(2), "who": m.group(3) or "daemon",
+            "label": label, "kind": kind_of(label), "engine": ("opencode" if eng else ("claude" if m.group(3) == "techlead" else "")),
+            "model": (eng.group(1) if eng else (model.group(1) if model and m.group(3) == "techlead" else ""))}
+
+
 def ticket_events(tid):
     out = []
     for line in read(f"{AG}/logs/manager.log").splitlines():
-        m = EV_RE.match(line)
-        if not m or m.group(4) != tid:
-            continue
-        rest = m.group(5)
-        eng = re.search(r"\[opencode ([^\]]+)\]", rest)
-        model = re.search(r"\[([a-z0-9.-]+)\]", rest)
-        label = re.sub(r"\s*\[.*$", "", rest).strip()
-        out.append({"ts": epoch(m.group(1)), "when": m.group(1), "mark": m.group(2), "who": m.group(3) or "daemon",
-                    "label": label, "kind": kind_of(label), "engine": ("opencode" if eng else ("claude" if m.group(3) == "techlead" else "")),
-                    "model": (eng.group(1) if eng else (model.group(1) if model and m.group(3) == "techlead" else ""))})
+        e = parse_event(line)
+        if e and e["tid"] == tid:
+            out.append(e)
     return out
 
 
@@ -735,6 +743,11 @@ def main(argv):
     elif c == "logfile":
         out = cmd_logfile(a[0], a[1] if len(a) > 1 else "", a[2] if len(a) > 2 else "", a[3] if len(a) > 3 else "",
                           a[4] if len(a) > 4 else "0", a[5] if len(a) > 5 else "0")
+    elif c == "analyze":
+        spec = importlib.util.spec_from_file_location("dash_analyze", os.path.join(HERE, "analyze.py"))
+        an = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(an)
+        out = an.compute(sys.modules[__name__], a[0] if a else "7d")
     elif c == "plans":
         out = cmd_plans()
     elif c == "plan-item":

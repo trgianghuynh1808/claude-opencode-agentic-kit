@@ -10,6 +10,19 @@ kit dashboard stop|status|logs
 
 No dependency to install: `dashboard/server.mjs` (Node ≥ 18) serves a plain HTML/JS page and shells out to the kit's own scripts. Port `4777` (`DASH_PORT`).
 
+## Real time
+
+The pages are **pushed**, not polled. The server watches each room's `.agents/` folder (`fs.watch`) and tells the open pages what changed over Server-Sent Events; the page then re-fetches only that.
+
+| Page | How it stays current |
+|---|---|
+| Sidebar (projects, running dot) | `/api/events`: pushed when a board or `room.env` changes, and when tmux starts or stops a room (tmux has no events: checked every 3 s on the server) |
+| Tickets, ticket detail, plans, config, memory | `/api/p/<name>/events`: topics `board`, `task`, `plans`, `config`, `memory`, `log:<name>`; a burst of writes becomes one event (120 ms) |
+| Logs | `/api/p/<name>/logstream/<log>`: the end of the file, then **each new line as it is written** (filter and "only errors" applied on the server; an unfinished line is held until its newline) |
+| Analyze | **long polling**: `/api/p/<name>/analyze?wait=<hash>` is held until a log or the board changes (or ~25 s), then answered; the page asks again at once |
+
+A dropped connection reconnects by itself and re-syncs (the sidebar shows **trực tiếp** or **mất kết nối, đang nối lại…**). Claude's memory folder is watched too, so a file Claude writes appears at once; if you have unsaved edits in it the page warns you instead of overwriting.
+
 ## Safety
 
 The page edits settings, runs `kit upgrade`, creates repos and edits files, so it is closed by default:
@@ -25,11 +38,11 @@ Do not expose the port (no tunnel, no `0.0.0.0`): whoever has the token can run 
 
 **Projects (left sidebar).** Every room in the bridge registry (`bridge-bot/rooms.json`). A dot shows whether the room runs and whether it is working; **★** makes a project the default (opened at start; the first one when none is starred). `＋ Tạo project` is below the list.
 
-**Tickets.** One card per ticket on the board: state, four stages (Plan → Code → Verify & review → Merge) with ✓ / ● / ○ / ✕, a progress bar and %, `steps done/total`, `epic` and `after Tnn` chips (🔒 when it waits for a task that is not merged), duration. Filters: open / done / all. Refreshes every 4 s.
+**Tickets.** One card per ticket on the board: state, four stages (Plan → Code → Verify & review → Merge) with ✓ / ● / ○ / ✕, a progress bar and %, `steps done/total`, `epic` and `after Tnn` chips (🔒 when it waits for a task that is not merged), duration. Filters: open / done / all. Updated the moment the board or a task file changes.
 
 Percent: plan 0-15 by state, **code 15-75 by ticked steps** (a crossed-out step replaced by others does not count), verify 80-90, merged/shipped 100. Amber = waiting for you, red = blocked.
 
-**Ticket detail.** Header with the stages (who did each, how long) and the bar. Left: **the agents** (Manager, Tech Lead, Dev, Activity) with state, engine and model (e.g. `opencode openai/gpt-6.2-sol (plan) · claude sonnet (verify)`), the step-by-step list with difficulty labels, test cases with PASS/FAIL, notes and Verify lines, the hand-offs between agents, commits. Right: a **terminal per agent**, one at a time (click an agent). Live (2 s), ANSI colours, follow / wrap / copy.
+**Ticket detail.** Header with the stages (who did each, how long) and the bar. Left: **the agents** (Manager, Tech Lead, Dev, Activity) with state, engine and model (e.g. `opencode openai/gpt-6.2-sol (plan) · claude sonnet (verify)`), the step-by-step list with difficulty labels, test cases with PASS/FAIL, notes and Verify lines, the hand-offs between agents, commits. Right: a **terminal per agent**, one at a time (click an agent). Updated as soon as a log changes (pushed), ANSI colours, follow / wrap / copy.
 
 Where each terminal comes from (nothing new is written by the rooms):
 
@@ -58,7 +71,24 @@ The windows (plan, code, verify) are rebuilt from `manager.log` (`▶`/`✔` lin
 | `plan.log` · `ops.log` | `/plan` mode · errors of the kit's own code (e.g. a failed `git push`) |
 | `manager.err` · `techlead.err` | stderr |
 
-The terminal shows the end of the file (100 KB to 4 MB, cut on a line boundary), live (2 s), with a **filter** (text or regex, case-insensitive; a broken regex is treated as plain text), **chỉ lỗi / cảnh báo** (lines with ⚠ ⛔ ✘ lỗi fail error Traceback …), follow / wrap / copy, and **⬇ tải** for the whole file. These are the room's logs; the per-ticket slices are in the ticket detail.
+The terminal shows the end of the file (100 KB to 4 MB, cut on a line boundary), then streams new lines as they are written, with a **filter** (text or regex, case-insensitive; a broken regex is treated as plain text), **chỉ lỗi / cảnh báo** (lines with ⚠ ⛔ ✘ lỗi fail error Traceback …), follow / wrap / copy, and **⬇ tải** for the whole file. These are the room's logs; the per-ticket slices are in the ticket detail.
+
+**Analyze.** The criteria below, computed from the logs the rooms already write, as charts, with a range filter above everything (24 h, 7 d, 30 d, all). Each chart has a table twin (**⊞ bảng**), a tooltip on every mark, and no chart mixes two scales. At the top: the merged-tickets hero, KPI tiles, and plain-language **insights** built from the numbers (the longest ticket, silent gaps, the plan-engine comparison, where the Claude cost goes, the slowest Dev model, tool-heavy plans).
+
+| Criterion | What it measures | From |
+|---|---|---|
+| Lead time per ticket | first plan start → merge, split into Plan, Code (actively working), Verify, and *đứng im / chờ* (silent gaps + waiting between stages) | `manager.log`, `run.log` |
+| Throughput | tickets merged per day | `manager.log`, board |
+| First-pass verify | merged tickets whose verify ran once; more calls = fix cycles | `manager.log` |
+| Where the time goes | share of Plan / Code / Verify / idle over merged tickets (one segmented bar) | `manager.log`, `run.log` |
+| Tokens and cost | input (new) + output per day by engine:model (cache excluded); Claude cost by call kind at API list price | `usage.log` |
+| Plan engine comparison | median duration, turns and context fed (cache included) per engine:model, three small charts, each its own scale | `usage.log`, `manager.log` |
+| Dev speed | active minutes per plan step per model, silent gaps removed | `run.log` |
+| Exploration | tool calls per Tech Lead call by kind (read, search, command, write); a plan that reads a lot has thin *Ngữ cảnh* | `tools.log` |
+| Dead time | OpenCode silent ≥ 10 min inside a run, and calls over 15 min whose time per turn is implausible (> 5 min): machine asleep or connection hung | `run.log`, `usage.log` |
+| Warnings | `⚠` (one call failed) and `⛔` (daemon stopped itself) per day | `manager.log` |
+
+The Gantt marks silent gaps in red; clicking a column of the lead-time chart opens the ticket. Limits: tickets tidied off the board after `/ship` count as merged when their last verify passed; `/clearlog` removes what older analysis could use; durations of Plan and Verify include any time the machine slept (they are flagged only when time per turn is implausible).
 
 **Config & Upgrade.** Every setting you can change, grouped (run, models, limits, machine), saved on change: switch for booleans, list for enums, number with range, text for models. Values are validated like `/config` and logged on the board. Read-only facts (topic id, port, branches) below. **Upgrade**: shows the room's kit version against the kit's, whether the room is idle (and the reasons when it is not, as `kit upgrade` would refuse), and a button that runs `kit upgrade <name>` with the output streamed into a terminal (the tick box sets `KIT_UPGRADE_FORCE=1`, which only skips tasks waiting for you). **Advanced** edits `.agents/config.sh` (Dev model per difficulty, verify URL, check command): syntax-checked, the old file kept as `config.sh.bak-<time>`.
 
@@ -72,10 +102,11 @@ The terminal shows the end of the file (100 KB to 4 MB, cut on a line boundary),
 dashboard/
 ├── server.mjs      # HTTP server: auth, API, jobs (upgrade, create project), memory files, Telegram topic
 ├── dash_data.py    # reads a room (board, task file, logs, room.env) and prints JSON; run with the project root as cwd
+├── analyze.py      # the Analyze criteria computed from the logs (loaded by dash_data.py analyze)
 ├── dashboard.sh    # start | stop | status | url | open | logs (tmux)
-├── public/         # index.html, app.js, style.css (no build step)
+├── public/         # index.html, app.js, charts.js (SVG chart kit), style.css (no build step)
 ├── .token          # git-ignored
 └── data/           # git-ignored: default project, memory backups
 ```
 
-Tests: `tools/test-dashboard-data.py` (data layer, logs and filters, /plan questions, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, logs and download, plan routes, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.
+Tests: `tools/test-dashboard-analyze.py` (every criterion on synthetic logs with known answers), `tools/test-dashboard-data.py` (data layer, logs and filters, /plan questions, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, the push events, log streaming, long polling, logs and download, plan routes, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.

@@ -6,6 +6,10 @@
 //   - every request needs the token (dashboard/.token, first visit via ?token=, then an HttpOnly cookie),
 //   - every request that changes something must carry the custom header `x-kit: 1` (a cross-site form cannot send it) and a same-origin Origin.
 //
+// Real time: the pages are PUSHED, not polled. The server watches each room's .agents folder (fs.watch) and tells the open pages what
+// changed over Server-Sent Events (/api/events, /api/p/<name>/events); raw logs stream their new lines (/api/p/<name>/logstream/<log>).
+// Only the Analyze page long-polls (/api/p/<name>/analyze?wait=<hash>), because it is recomputed from the logs.
+//
 //   node dashboard/server.mjs            (usually through dashboard/dashboard.sh or `kit dashboard`)
 //   DASH_PORT=4777  AGENT_ROOMS_FILE=...  KIT_PROJECTS_DIR=...
 import http from "node:http";
@@ -165,13 +169,185 @@ async function createTopic(title) {
   return d.result.message_thread_id;
 }
 
+// ---------- real time: file watchers -> topics -> Server-Sent Events ----------
+// the log files a room has, by key (same keys as dash_data.py LOG_FILES), relative to .agents/
+const LOG_KEYS = { activity: "logs/activity.log", manager: "logs/manager.log", techlead: "logs/techlead.log", tools: "logs/tools.log", run: "run.log",
+  usage: "logs/usage.log", plan: "logs/plan.log", ops: "logs/ops.log", "manager.err": "logs/manager.err", "techlead.err": "logs/techlead.err" };
+const LOG_TOPIC = Object.fromEntries(Object.entries(LOG_KEYS).map(([k, v]) => [v, `log:${k}`]));
+function topicsOf(filename) {
+  const f = String(filename || "").replace(/\\/g, "/");
+  if (!f || f.startsWith(".git")) return [];
+  if (LOG_TOPIC[f]) return [LOG_TOPIC[f]];
+  if (f === "board.md" || f === "watcher.pid" || f === "manager.lock") return ["board"];
+  if (f === "room.env") return ["board", "config"];
+  if (f === "config.sh") return ["config"];
+  if (f === "plan.pid" || f.startsWith("plan/")) return ["plans"];
+  if (f.startsWith("tasks/") || f.startsWith("epics/")) return ["board", "task"];
+  if (f.startsWith("status/") || f.startsWith("timeline/") || f.startsWith("progress/") || f.startsWith("queue/")) return ["board"];
+  return [];
+}
+const hubs = new Map();   // project name -> { watchers, clients:Set<fn(topics)>, pending:Set, timer, memTimer }
+function hubFor(project) {
+  let h = hubs.get(project.name);
+  if (!h) { h = { project, watchers: [], clients: new Set(), pending: new Set(), timer: null, memTimer: null }; hubs.set(project.name, h); }
+  return h;
+}
+function hubEmit(h, topics) {
+  for (const t of topics) h.pending.add(t);
+  if (h.timer) return;
+  h.timer = setTimeout(() => {   // coalesce a burst of writes into one event
+    const batch = [...h.pending]; h.pending.clear(); h.timer = null;
+    for (const fn of h.clients) { try { fn(batch); } catch { /* a dead client is removed on close */ } }
+  }, 120);
+}
+function watchDir(h, dir, recursive, mapName) {
+  try {
+    const w = fs.watch(dir, { recursive }, (_ev, name) => { const t = mapName(name); if (t.length) hubEmit(h, t); });
+    w.on("error", () => { /* folder removed: the next subscriber starts a fresh watch */ });
+    h.watchers.push(w);
+    return true;
+  } catch { return false; }
+}
+function hubStart(h) {
+  const agents = path.join(h.project.path, ".agents");
+  watchDir(h, agents, true, topicsOf);
+  const startMem = () => {   // Claude's memory folder may not exist yet: look again until it does
+    const dir = memoryDir(h.project);
+    if (fs.existsSync(dir)) { watchDir(h, dir, false, (n) => (n ? ["memory"] : [])); return true; }
+    return false;
+  };
+  if (!startMem()) h.memTimer = setInterval(() => { if (startMem()) { clearInterval(h.memTimer); h.memTimer = null; hubEmit(h, ["memory"]); } }, 5000);
+}
+function hubStop(h) {
+  for (const w of h.watchers) { try { w.close(); } catch { /* ignore */ } }
+  h.watchers = []; if (h.memTimer) { clearInterval(h.memTimer); h.memTimer = null; } if (h.timer) { clearTimeout(h.timer); h.timer = null; }
+  h.pending.clear(); hubs.delete(h.project.name);
+}
+function subscribe(project, fn) {
+  const h = hubFor(project);
+  if (!h.clients.size) hubStart(h);
+  h.clients.add(fn);
+  return () => { h.clients.delete(fn); if (!h.clients.size) hubStop(h); };
+}
+function sseOpen(req, res) {
+  res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+  res.write("retry: 2000\n\n");
+  const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
+  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const closers = [() => clearInterval(ping)];
+  req.on("close", () => { for (const c of closers) { try { c(); } catch { /* ignore */ } } });
+  return { send, onClose: (fn) => closers.push(fn) };
+}
+
+// the project list: who runs, who is working. Pushed when a board changes and when tmux starts/stops a room (tmux has no events: checked every 3 s).
+const globalClients = new Set();
+let globalWatch = null;
+function globalStart() {
+  const dirs = new Map(); let last = "";
+  const check = async () => {
+    const sig = JSON.stringify(await Promise.all(rooms().map(async (r) => [r.name, await tmuxHas(r.name), (() => { try { return fs.statSync(path.join(r.path, ".agents", "board.md")).mtimeMs; } catch { return 0; } })(),
+      (() => { try { return fs.statSync(path.join(r.path, ".agents", "room.env")).mtimeMs; } catch { return 0; } })()])));
+    if (sig !== last) { last = sig; for (const fn of globalClients) fn(); }
+  };
+  const kick = () => { clearTimeout(kick.t); kick.t = setTimeout(() => check().catch(() => {}), 150); };
+  for (const r of rooms()) {
+    try { const w = fs.watch(path.join(r.path, ".agents"), { recursive: false }, (_e, n) => { if (n === "board.md" || n === "room.env") kick(); }); w.on("error", () => {}); dirs.set(r.name, w); } catch { /* no room folder */ }
+  }
+  const timer = setInterval(() => check().catch(() => {}), 3000);
+  check().catch(() => {});
+  return () => { clearInterval(timer); clearTimeout(kick.t); for (const w of dirs.values()) { try { w.close(); } catch { /* ignore */ } } };
+}
+function globalSubscribe(fn) {
+  if (!globalClients.size) globalWatch = globalStart();
+  globalClients.add(fn);
+  return () => { globalClients.delete(fn); if (!globalClients.size && globalWatch) { globalWatch(); globalWatch = null; } };
+}
+
+// ---------- a raw log as a stream: the tail first, then every new line (filtered the same way as the page asks) ----------
+const ERR_RE = /⚠|⛔|✘|❌|\bERROR\b|\berror\b|[Ll]ỗi|\bfail(ed|ure)?\b|\bFAIL\b|Traceback|[Ee]xception|stuck|kẹt/i;
+const stripAnsi = (t) => t.replace(/\x1b\[[0-9;]*m/g, "");
+function prettyUsage(line) {
+  let r; try { r = JSON.parse(line); } catch { return line; }
+  const pad = (v, n) => String(v ?? "").slice(0, n).padEnd(n);
+  const num = (v, n) => Number(v || 0).toLocaleString("en-US").padStart(n);
+  return `${r.ts || ""}  ${pad(r.role, 8)} ${pad(r.label, 34)} ${pad(r.engine || "claude", 8)} ${pad(r.model, 26)} ${String(r.turns || 0).padStart(3)}t  in ${num(r.input, 7)} out ${num(r.output, 6)} cache ${num(r.cache_read, 8)}${r.cost_usd ? ` $${Number(r.cost_usd).toFixed(3)}` : ""}${r.ok === false ? "  ✘ FAILED" : ""}`;
+}
+function lineFilter(q, err, pretty, key) {
+  let rx = null;
+  if (q) { try { rx = new RegExp(q, "i"); } catch { rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"); } }
+  return (line) => {
+    const shown = pretty && key === "usage" ? prettyUsage(line) : line;
+    const plain = stripAnsi(shown);
+    if (err && !ERR_RE.test(plain)) return null;
+    if (rx && !rx.test(plain)) return null;
+    return shown;
+  };
+}
+async function streamLog(req, res, project, key, q) {
+  const tail = Math.max(20_000, Math.min(Number(q.get("tail")) || 400_000, 4_000_000));
+  const query = (q.get("q") || "").slice(0, 200), err = q.get("err") === "1", pretty = q.get("pretty") === "1";
+  const file = path.join(project.path, ".agents", LOG_KEYS[key]);
+  const init = await py(project, ["logfile", key, String(tail), "", query, err ? "1" : "0", pretty ? "1" : "0"]);
+  const sse = sseOpen(req, res);
+  sse.send("init", init);
+  let offset = init.size || 0, carry = "", busy = false, again = false, closed = false;
+  const filt = lineFilter(query, err, pretty, key);
+  const pump = () => {
+    if (closed) return;
+    if (busy) { again = true; return; }
+    busy = true;
+    try {
+      let size = 0; try { size = fs.statSync(file).size; } catch { size = 0; }
+      if (size < offset) { sse.send("reset", {}); offset = size; carry = ""; return; }   // rotated or cleared: the page reopens the stream
+      if (size === offset) return;
+      const fd = fs.openSync(file, "r"); const buf = Buffer.alloc(Math.min(size - offset, 4_000_000));
+      const n = fs.readSync(fd, buf, 0, buf.length, offset); fs.closeSync(fd); offset += n;
+      const text = carry + buf.subarray(0, n).toString("utf8"); const parts = text.split("\n"); carry = parts.pop();
+      const out = parts.map(filt).filter((l) => l !== null);
+      if (out.length) sse.send("append", { text: out.join("\n") + "\n", lines: parts.length, size: offset });
+      else sse.send("size", { size: offset });
+    } finally { busy = false; if (again) { again = false; setImmediate(pump); } }
+  };
+  const unsub = subscribe(project, (topics) => { if (topics.includes(`log:${key}`)) pump(); });
+  const safety = setInterval(pump, 2000);   // fs.watch can miss a write; this only reads the size
+  sse.onClose(() => { closed = true; unsub(); clearInterval(safety); });
+}
+
+// ---------- analyze: long polling ----------
+const analyzeCache = new Map();
+async function analyzeOf(project, range) {
+  const k = `${project.name}:${range}`; const c = analyzeCache.get(k);
+  if (c && Date.now() - c.at < 1500) return c.data;
+  const data = await py(project, ["analyze", range]);
+  analyzeCache.set(k, { at: Date.now(), data });
+  return data;
+}
+async function longPollAnalyze(req, res, project, q) {
+  const range = ["24h", "7d", "30d", "all"].includes(q.get("range")) ? q.get("range") : "7d";
+  const wait = q.get("wait") || "";
+  const timeout = Math.max(500, Math.min(Number(q.get("timeout")) || 25_000, 55_000));
+  let data = await analyzeOf(project, range);
+  if (!wait || wait !== data.hash) return json(res, 200, data);   // first call, or something changed since the page last looked
+  let closed = false; req.on("close", () => { closed = true; });
+  const deadline = Date.now() + timeout;
+  while (!closed && Date.now() < deadline) {
+    await new Promise((resolve) => {   // sleep until a log or the board changes, or the deadline
+      let done = false; const fin = () => { if (!done) { done = true; clearTimeout(t); unsub(); resolve(); } };
+      const unsub = subscribe(project, (topics) => { if (topics.some((x) => x === "board" || x.startsWith("log:"))) { setTimeout(fin, 700); } });   // let a burst settle
+      const t = setTimeout(fin, Math.max(0, deadline - Date.now()));
+    });
+    if (closed) return;
+    analyzeCache.delete(`${project.name}:${range}`);
+    data = await analyzeOf(project, range);
+    if (data.hash !== wait) return json(res, 200, data);
+  }
+  if (!closed) json(res, 200, { unchanged: true, hash: data.hash, now: data.now });
+}
+
 // ---------- API ----------
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
 const TID_RE = /^T\d{1,4}$/;
 const AGENTS = new Set(["manager", "techlead", "dev", "activity"]);
-// the log files a room has, by key (same keys as dash_data.py LOG_FILES), relative to .agents/
-const LOG_KEYS = { activity: "logs/activity.log", manager: "logs/manager.log", techlead: "logs/techlead.log", tools: "logs/tools.log", run: "run.log",
-  usage: "logs/usage.log", plan: "logs/plan.log", ops: "logs/ops.log", "manager.err": "logs/manager.err", "techlead.err": "logs/techlead.err" };
 
 async function api(req, res, url) {
   const m = (re) => url.pathname.match(re);
@@ -183,6 +359,12 @@ async function api(req, res, url) {
     const env = readDotenv(path.join(KIT, "bridge-bot", ".env"));
     return json(res, 200, { kit_dir: KIT, kit_version: await kitHead(), bridge_running: bridge, telegram_ready: !!(env.BOT_TOKEN && env.TELEGRAM_CHAT_ID),
       projects_dir: PROJECTS_DIR, port: PORT, gh: await ghLoggedIn() });
+  }
+  if (url.pathname === "/api/events" && method === "GET") {
+    const sse = sseOpen(req, res);
+    sse.send("hello", { t: Date.now() });
+    sse.onClose(globalSubscribe(() => sse.send("projects", { t: Date.now() })));
+    return;
   }
   if (url.pathname === "/api/projects" && method === "GET") {
     const all = rooms();
@@ -218,6 +400,17 @@ async function api(req, res, url) {
         if (!AGENTS.has(s[1]) || !TID_RE.test(s[2])) return fail(res, 400, "agent hoặc ticket sai");
         return json(res, 200, await py(project, ["log", s[1], s[2], url.searchParams.get("etag") || ""]));
       }
+      if (sub === "events" && method === "GET") {
+        const sse = sseOpen(req, res);
+        sse.send("hello", { t: Date.now() });
+        sse.onClose(subscribe(project, (topics) => sse.send("change", { topics })));
+        return;
+      }
+      if ((s = sub.match(/^logstream\/([a-z.]+)$/)) && method === "GET") {
+        if (!LOG_KEYS[s[1]]) return fail(res, 400, "log không hợp lệ");
+        return await streamLog(req, res, project, s[1], url.searchParams);
+      }
+      if (sub === "analyze" && method === "GET") return await longPollAnalyze(req, res, project, url.searchParams);
       if (sub === "logs" && method === "GET") return json(res, 200, await py(project, ["logs"]));
       if ((s = sub.match(/^logfile\/([a-z.]+)$/)) && method === "GET") {
         if (!LOG_KEYS[s[1]]) return fail(res, 400, "log không hợp lệ");
