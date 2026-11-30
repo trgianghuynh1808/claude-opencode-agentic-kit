@@ -113,3 +113,14 @@ input[type=text], input[type=number], select, textarea { background: var(--bg); 
 .notice { background: #f2b84b14; border: 1px solid #f2b84b55; color: var(--amber); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; }
 .notice.ok { background: #58d3a012; border-color: #58d3a055; color: var(--green); } .notice.bad { background: #ff6b6b12; border-color: #ff6b6b55; color: var(--red); }
 @media (max-width: 900px) { #app { grid-template-columns: 1fr; } #side { max-height: 40vh; } .dgrid, .mem { grid-template-columns: 1fr; height: auto; } .row { grid-template-columns: 1fr; } }
+
+/* tabs, documents (rendered markdown), log toolbar */
+.rightcol { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; } .rightcol > .term, .rightcol > .doc { flex: 1; min-height: 0; }
+.tabs { display: flex; gap: 6px; } .tabs button { border: 1px solid var(--line); background: var(--bg2); color: var(--dim); padding: 5px 12px; border-radius: 8px; cursor: pointer; } .tabs button.on { color: var(--text); border-color: var(--brand); background: var(--bg3); }
+.doc { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 14px 20px 24px; overflow: auto; min-width: 0; } .doc[hidden], .term[hidden] { display: none !important; }
+.doc h2 { font-size: 15px; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); } .doc h3 { font-size: 14px; margin: 14px 0 4px; } .doc h4, .doc h5 { font-size: 13px; margin: 12px 0 4px; color: var(--dim); }
+.doc p { margin: 6px 0; } .doc code { background: var(--bg3); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; } .doc pre.code { background: var(--term-bg); color: var(--term-text); padding: 10px 12px; border-radius: 8px; overflow: auto; font: 12.5px/1.5 var(--mono); }
+.doc ul.md { list-style: none; margin: 4px 0; padding: 0; } .doc ul.md li { padding: 2px 0; } .doc .ck { color: var(--mute); font-family: var(--mono); } .doc .ck.on { color: var(--green); }
+.doc blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--brand); background: var(--bg3); border-radius: 0 8px 8px 0; } .doc table.md { border-collapse: collapse; margin: 8px 0; font-size: 13px; } .doc table.md th, .doc table.md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; } .doc table.md th { background: var(--bg3); }
+.doc hr { border: 0; border-top: 1px dashed var(--line); margin: 18px 0; } .doc details summary { cursor: pointer; color: var(--blue); } .dim { color: var(--dim); } .epicbox { background: var(--bg3); border: 1px solid var(--line); border-radius: 10px; padding: 4px 16px 10px; }
+.logbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; } .logbar input[type=text] { flex: 1; min-width: 220px; width: auto; } .logbar select { width: auto; } .logbar .check { font-size: 13px; color: var(--dim); white-space: nowrap; }

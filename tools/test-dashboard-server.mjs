@@ -71,6 +71,20 @@ check("starring an unknown project is refused", (await send("POST", "/api/defaul
 check("board of a project", J(await get("/api/p/alpha/board")).tasks[0].id === "T01");
 check("an unknown project is 404, a bad ticket id is refused", (await get("/api/p/ghost/board")).status === 404 && (await get("/api/p/alpha/log/dev/..%2fx")).status !== 200);
 
+console.log("logs và plan:");
+fs.mkdirSync(path.join(pa, ".agents", "logs"), { recursive: true }); fs.mkdirSync(path.join(pa, ".agents", "plan"), { recursive: true });
+fs.writeFileSync(path.join(pa, ".agents", "logs", "ops.log"), "một\nlỗi hai\nba\n");
+fs.writeFileSync(path.join(pa, ".agents", "plan", "20261130-100348.question.md"), "hỏi gì đó\n"); fs.writeFileSync(path.join(pa, ".agents", "plan", "20261130-100348.answer.md"), "đáp\n");
+check("the log list shows only the files that exist", J(await get("/api/p/alpha/logs")).logs.map((x) => x.key).join() === "ops");
+const lf = J(await get("/api/p/alpha/logfile/ops?tail=100000&err=1"));
+check("a log is read and filtered over HTTP", lf.text === "lỗi hai" && lf.lines === 3);
+check("an unknown or unsafe log key is refused", (await get("/api/p/alpha/logfile/..%2f..%2fetc")).status !== 200 && (await get("/api/p/alpha/logfile/nope")).status === 400);
+const dl = await get("/api/p/alpha/logfile/ops/download");
+check("a log can be downloaded whole, as an attachment", dl.status === 200 && dl.body === "một\nlỗi hai\nba\n" && /attachment; filename="alpha-ops.log"/.test(String(dl.headers["content-disposition"])));
+check("the other project has no such log (no cross-project reads)", (await get("/api/p/beta/logfile/ops/download")).status === 404);
+check("/plan questions are listed and readable", J(await get("/api/p/alpha/plans")).plans[0].id === "20261130-100348" && J(await get("/api/p/alpha/plans/20261130-100348")).answer === "đáp");
+check("a plan id that is not a timestamp is not routed", (await get("/api/p/alpha/plans/..%2f..%2fx")).status === 404);
+
 console.log("memory:");
 const enc = pa.replace(/[^A-Za-z0-9]/g, "-"); const memDir = path.join(T, "home", ".claude", "projects", enc, "memory");
 check("no memory yet: the list says the folder does not exist", J(await get("/api/p/alpha/memory")).exists === false);

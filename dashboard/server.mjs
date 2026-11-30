@@ -169,6 +169,9 @@ async function createTopic(title) {
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
 const TID_RE = /^T\d{1,4}$/;
 const AGENTS = new Set(["manager", "techlead", "dev", "activity"]);
+// the log files a room has, by key (same keys as dash_data.py LOG_FILES), relative to .agents/
+const LOG_KEYS = { activity: "logs/activity.log", manager: "logs/manager.log", techlead: "logs/techlead.log", tools: "logs/tools.log", run: "run.log",
+  usage: "logs/usage.log", plan: "logs/plan.log", ops: "logs/ops.log", "manager.err": "logs/manager.err", "techlead.err": "logs/techlead.err" };
 
 async function api(req, res, url) {
   const m = (re) => url.pathname.match(re);
@@ -215,6 +218,22 @@ async function api(req, res, url) {
         if (!AGENTS.has(s[1]) || !TID_RE.test(s[2])) return fail(res, 400, "agent hoặc ticket sai");
         return json(res, 200, await py(project, ["log", s[1], s[2], url.searchParams.get("etag") || ""]));
       }
+      if (sub === "logs" && method === "GET") return json(res, 200, await py(project, ["logs"]));
+      if ((s = sub.match(/^logfile\/([a-z.]+)$/)) && method === "GET") {
+        if (!LOG_KEYS[s[1]]) return fail(res, 400, "log không hợp lệ");
+        const q = url.searchParams;
+        const tail = Math.max(20_000, Math.min(Number(q.get("tail")) || 400_000, 4_000_000));
+        return json(res, 200, await py(project, ["logfile", s[1], String(tail), q.get("etag") || "", (q.get("q") || "").slice(0, 200), q.get("err") === "1" ? "1" : "0", q.get("pretty") === "1" ? "1" : "0"]));
+      }
+      if ((s = sub.match(/^logfile\/([a-z.]+)\/download$/)) && method === "GET") {
+        if (!LOG_KEYS[s[1]]) return fail(res, 400, "log không hợp lệ");
+        const file = path.join(project.path, ".agents", LOG_KEYS[s[1]]);
+        if (!fs.existsSync(file)) return fail(res, 404, "log chưa có");
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-disposition": `attachment; filename="${project.name}-${path.basename(file)}"`, "cache-control": "no-store" });
+        return fs.createReadStream(file).pipe(res);
+      }
+      if (sub === "plans" && method === "GET") return json(res, 200, await py(project, ["plans"]));
+      if ((s = sub.match(/^plans\/(\d{8}-\d{6})$/)) && method === "GET") return json(res, 200, await py(project, ["plan-item", s[1]]));
       if (sub === "config" && method === "GET") return json(res, 200, await py(project, ["config"]));
       if (sub === "config" && method === "POST") {
         const b = await bodyOf(req);

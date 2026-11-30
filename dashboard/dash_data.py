@@ -10,6 +10,10 @@ Run with the PROJECT ROOT as the working directory (the server does that):
   dash_data.py config-sh                   .agents/config.sh as text
   dash_data.py config-sh-write             new .agents/config.sh on stdin (bash -n checked, old one saved)
   dash_data.py readiness                   can `kit upgrade` run now, and why not
+  dash_data.py logs                        the log files of the room (size, age) that exist
+  dash_data.py logfile <key> <tail_bytes> <etag> <query> <only_errors 0|1> <pretty 0|1>   the end of one log, filtered
+  dash_data.py plans                       the /plan questions asked in Telegram (newest first)
+  dash_data.py plan-item <id>              one /plan question with its answer and the findings of the Tech Lead
 
 Everything is read from files that already exist (no change to a running room); the only writes are config-set and config-sh-write.
 """
@@ -358,8 +362,12 @@ def cmd_task(tid):
         if files:
             rc, out = ro.git("log", "--format=%h\t%s", "-8", stg, "--", files[0])
             commits = [{"hash": a.split("\t")[0], "subject": a.split("\t")[1]} for a in out.splitlines() if "\t" in a] if rc == 0 else []
+    epic_md = ""
+    if t["epic"]:
+        epic_md = read(f"{AG}/epics/{t['epic']}.md")[:60000]
     return {
         "ticket": public(v),
+        "plan_md": text[:80000], "epic_md": epic_md,
         "goal": "\n".join(ro.section_lines(text, "Mục tiêu")),
         "idea": "\n".join(ro.section_lines(text, "Ý tưởng")),
         "steps": [{k: s[k] for k in ("n", "done", "level", "text", "replaced")} for s in v["_steps"]],
@@ -577,6 +585,130 @@ def cmd_readiness():
             "kit_version": read(f"{AG}/kit-version").strip()}
 
 
+# ---------- the log files of a room ----------
+LOG_FILES = [
+    ("activity", "logs/activity.log", "Log gộp của phòng, theo giờ, màu theo vai (cái bạn thấy ở pane dashboard của tmux)"),
+    ("manager", "logs/manager.log", "Daemon Manager: ▶ bắt đầu, ✔ xong, ⚠ lỗi, ⚙ việc tự động, có cả ngày giờ"),
+    ("techlead", "logs/techlead.log", "Tin nhắn cuối của mỗi lượt Tech Lead (lên plan, verify, review, merge)"),
+    ("tools", "logs/tools.log", "Từng tool call của Tech Lead: file đã đọc, lệnh đã chạy (xem lượt nào đọc nhiều)"),
+    ("run", "run.log", "OpenCode (Dev): toàn bộ output của các lượt code, kèm giờ và số giây"),
+    ("usage", "logs/usage.log", "Token, chi phí và số lượt của mỗi lần gọi Claude/OpenCode (JSON, có thể xem dạng gọn)"),
+    ("plan", "logs/plan.log", "Chế độ /plan (hỏi đáp chỉ đọc)"),
+    ("ops", "logs/ops.log", "Lỗi của code kit (room-ops) và cảnh báo như git push thất bại"),
+    ("manager.err", "logs/manager.err", "stderr của Manager"),
+    ("techlead.err", "logs/techlead.err", "stderr của Tech Lead"),
+]
+ERR_RE = re.compile(r"⚠|⛔|✘|❌|\bERROR\b|\berror\b|[Ll]ỗi|\bfail(ed|ure)?\b|\bFAIL\b|Traceback|[Ee]xception|stuck|kẹt", re.I)
+OUT_CAP = 600_000
+
+
+def cmd_logs():
+    out = []
+    now = datetime.now().timestamp()
+    for key, rel, desc in LOG_FILES:
+        f = f"{AG}/{rel}"
+        if not os.path.exists(f):
+            continue
+        st = os.stat(f)
+        out.append({"key": key, "name": os.path.basename(rel), "desc": desc, "size": st.st_size, "mtime": iso(st.st_mtime),
+                    "age": int(now - st.st_mtime)})
+    return {"logs": out}
+
+
+def pretty_usage(line):
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return line
+    eng = r.get("engine") or "claude"
+    cost = f" ${r['cost_usd']:.3f}" if r.get("cost_usd") else ""
+    return (f"{r.get('ts', '')}  {r.get('role', ''):8} {str(r.get('label', ''))[:34]:34} {eng:8} {str(r.get('model', ''))[:26]:26} "
+            f"{r.get('turns', 0):>3}t  in {r.get('input', 0):>7,} out {r.get('output', 0):>6,} cache {r.get('cache_read', 0):>8,}{cost}"
+            + ("" if r.get("ok", True) else "  ✘ FAILED"))
+
+
+def cmd_logfile(key, tail_bytes, etag="", query="", only_err="0", pretty="0"):
+    spec = next((x for x in LOG_FILES if x[0] == key), None)
+    if not spec:
+        return {"error": "log không hợp lệ"}
+    f = f"{AG}/{spec[1]}"
+    if not os.path.exists(f):
+        return {"etag": "none", "text": "", "size": 0, "missing": True}
+    tail = max(20_000, min(int(tail_bytes or 400_000), 4_000_000))
+    st = os.stat(f)
+    tag = f"{int(st.st_mtime * 1000)}:{st.st_size}:{tail}:{query}:{only_err}:{pretty}"
+    if etag and etag == tag:
+        return {"unchanged": True, "etag": tag}
+    with open(f, "rb") as fh:
+        start = max(0, st.st_size - tail)
+        fh.seek(start)
+        data = fh.read()
+    text = data.decode("utf8", errors="replace")
+    cut = start > 0
+    if cut and "\n" in text:
+        text = text.split("\n", 1)[1]   # drop the line the cut went through
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    total = len(lines)
+    if pretty == "1" and key == "usage":
+        lines = [pretty_usage(l) for l in lines]
+    if only_err == "1":
+        lines = [l for l in lines if ERR_RE.search(strip_ansi(l))]
+    if query:
+        try:
+            rx = re.compile(query, re.I)
+        except re.error:
+            rx = re.compile(re.escape(query), re.I)
+        lines = [l for l in lines if rx.search(strip_ansi(l))]
+    shown = len(lines)
+    out = "\n".join(lines)
+    clipped = False
+    if len(out) > OUT_CAP:
+        out, clipped = out[-OUT_CAP:], True
+    return {"etag": tag, "text": out, "size": st.st_size, "from_start": not cut, "lines": total, "shown": shown, "clipped": clipped,
+            "mtime": iso(st.st_mtime)}
+
+
+# ---------- /plan questions asked in Telegram ----------
+PLAN_ID_RE = re.compile(r"^\d{8}-\d{6}$")
+
+
+def plan_when(pid):
+    return f"{pid[:4]}-{pid[4:6]}-{pid[6:8]} {pid[9:11]}:{pid[11:13]}:{pid[13:15]}"
+
+
+def cmd_plans():
+    out = []
+    running = False
+    pidf = read(f"{AG}/plan.pid").strip()
+    if pidf.isdigit():
+        try:
+            os.kill(int(pidf), 0)
+            running = True
+        except OSError:
+            pass
+    qs = sorted(glob.glob(f"{AG}/plan/*.question.md"), reverse=True)[:200]
+    for i, q in enumerate(qs):
+        pid = os.path.basename(q)[: -len(".question.md")]
+        if not PLAN_ID_RE.match(pid):
+            continue
+        answer = read(f"{AG}/plan/{pid}.answer.md").strip()
+        out.append({"id": pid, "when": plan_when(pid), "question": read(q).strip()[:400], "answered": bool(answer),
+                    "running": running and i == 0 and not answer})
+    return {"plans": out}
+
+
+def cmd_plan_item(pid):
+    if not PLAN_ID_RE.match(pid):
+        return {"error": "mã không hợp lệ"}
+    q = read(f"{AG}/plan/{pid}.question.md").strip()
+    if not q and not os.path.exists(f"{AG}/plan/{pid}.question.md"):
+        return {"error": "không thấy câu hỏi"}
+    return {"id": pid, "when": plan_when(pid), "question": q, "answer": read(f"{AG}/plan/{pid}.answer.md").strip()[:80000],
+            "findings": read(f"{AG}/plan/{pid}.findings.md").strip()[:80000]}
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -598,6 +730,15 @@ def main(argv):
         out = cmd_config_sh_write(sys.stdin.read())
     elif c == "readiness":
         out = cmd_readiness()
+    elif c == "logs":
+        out = cmd_logs()
+    elif c == "logfile":
+        out = cmd_logfile(a[0], a[1] if len(a) > 1 else "", a[2] if len(a) > 2 else "", a[3] if len(a) > 3 else "",
+                          a[4] if len(a) > 4 else "0", a[5] if len(a) > 5 else "0")
+    elif c == "plans":
+        out = cmd_plans()
+    elif c == "plan-item":
+        out = cmd_plan_item(a[0])
     else:
         out = {"error": f"lệnh lạ: {c}"}
     json.dump(out, sys.stdout, ensure_ascii=False)

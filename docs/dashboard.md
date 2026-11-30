@@ -42,6 +42,24 @@ Where each terminal comes from (nothing new is written by the rooms):
 
 The windows (plan, code, verify) are rebuilt from `manager.log` (`▶`/`✔` lines have full timestamps and survive `/ship`); code time is from the end of the plan to the start of verify. `/clearlog` removes what a terminal could show.
 
+**Plan tab (in the ticket detail).** Next to the terminal: the whole task file rendered (Mục tiêu, Ý tưởng, Quyết định đã chốt, Ngữ cảnh, Plan with ticked steps, Test cases, Test status, Verify), and the **epic** file above it when the ticket was split out of a long request (original request, shared decisions, every task's part).
+
+**Plan & hỏi đáp.** The `/plan` questions asked in Telegram (`.agents/plan/*.question.md`, newest first): the question, the answer the Manager wrote, and, folded, what the Tech Lead read and found before. Read only; it does not create tasks.
+
+**Logs.** Every log file of the room that exists, in one place, with size and age (a dot when it changed in the last 90 s):
+
+| Log | What it is |
+|---|---|
+| `activity.log` | the merged room log (what the tmux dashboard pane shows) |
+| `manager.log` | the daemon: `▶ ✔ ⚠ ⛔ ⚙`, with full dates |
+| `techlead.log` · `tools.log` | the last message of each Tech Lead call · every tool call it made (what it read and ran) |
+| `run.log` | OpenCode (Dev): all output of the coding runs |
+| `usage.log` | tokens, cost and turns per call (JSON); **dạng gọn** shows one readable line per call |
+| `plan.log` · `ops.log` | `/plan` mode · errors of the kit's own code (e.g. a failed `git push`) |
+| `manager.err` · `techlead.err` | stderr |
+
+The terminal shows the end of the file (100 KB to 4 MB, cut on a line boundary), live (2 s), with a **filter** (text or regex, case-insensitive; a broken regex is treated as plain text), **chỉ lỗi / cảnh báo** (lines with ⚠ ⛔ ✘ lỗi fail error Traceback …), follow / wrap / copy, and **⬇ tải** for the whole file. These are the room's logs; the per-ticket slices are in the ticket detail.
+
 **Config & Upgrade.** Every setting you can change, grouped (run, models, limits, machine), saved on change: switch for booleans, list for enums, number with range, text for models. Values are validated like `/config` and logged on the board. Read-only facts (topic id, port, branches) below. **Upgrade**: shows the room's kit version against the kit's, whether the room is idle (and the reasons when it is not, as `kit upgrade` would refuse), and a button that runs `kit upgrade <name>` with the output streamed into a terminal (the tick box sets `KIT_UPGRADE_FORCE=1`, which only skips tasks waiting for you). **Advanced** edits `.agents/config.sh` (Dev model per difficulty, verify URL, check command): syntax-checked, the old file kept as `config.sh.bak-<time>`.
 
 **Memory của Claude.** The folder Claude Code uses for the project, `~/.claude/projects/<path with every non-alphanumeric as ->/memory`. List with each file's description and type, an editor (⌘/Ctrl+S), new file, delete. Claude loads `MEMORY.md` (the index) at the start of a session, so a hand edit takes effect from the next session. Every save and delete keeps the previous version in `dashboard/data/backups/` (last 20 per file). A save is refused if the file changed since you opened it (Claude may have written meanwhile): reload, then edit. After adding or deleting a file, update the line in `MEMORY.md` yourself.
@@ -60,4 +78,4 @@ dashboard/
 └── data/           # git-ignored: default project, memory backups
 ```
 
-Tests: `tools/test-dashboard-data.py` (data layer, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.
+Tests: `tools/test-dashboard-data.py` (data layer, logs and filters, /plan questions, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, logs and download, plan routes, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.

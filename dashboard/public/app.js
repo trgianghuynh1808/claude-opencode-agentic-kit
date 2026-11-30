@@ -39,6 +39,32 @@ function ansi(text) {
   return out + span(text.slice(last));
 }
 
+// ---------- tiny markdown → HTML (headings, lists with checkboxes, code, tables, quotes, bold/italic/code). Input is escaped first. ----------
+function md(src) {
+  const L = String(src ?? "").replace(/\r/g, "").split("\n"); let out = "", i = 0, open = false;
+  const inl = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>");
+  const close = () => { if (open) { out += "</ul>"; open = false; } };
+  const item = (indent, pre, text) => { if (!open) { out += '<ul class="md">'; open = true; } out += `<li style="margin-left:${Math.min(3, Math.floor(indent.length / 2)) * 18}px">${pre}${inl(text)}</li>`; };
+  while (i < L.length) {
+    const line = L[i]; let m;
+    if (/^```/.test(line)) { close(); const code = []; i++; while (i < L.length && !/^```/.test(L[i])) code.push(L[i++]); i++; out += `<pre class="code">${esc(code.join("\n"))}</pre>`; continue; }
+    if (/^\s*<!--/.test(line)) { i++; continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { close(); out += `<h${m[1].length + 1}>${inl(m[2])}</h${m[1].length + 1}>`; i++; continue; }
+    if ((m = line.match(/^(\s*)[-*]\s+(?:\[( |x)\]\s+)?(.*)$/))) { item(m[1], m[2] === undefined ? "" : m[2] === "x" ? '<span class="ck on">✓</span> ' : '<span class="ck">○</span> ', m[3]); i++; continue; }
+    if ((m = line.match(/^(\s*)(\d+)\.\s+(.*)$/))) { item(m[1], `<span class="ck">${m[2]}.</span> `, m[3]); i++; continue; }
+    if (/^\s*\|/.test(line)) {
+      close(); const rows = []; while (i < L.length && /^\s*\|/.test(L[i])) rows.push(L[i++]);
+      const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const body = rows.filter((r) => !/^\s*\|?[\s:|-]+\|?\s*$/.test(r) || !/-/.test(r));
+      out += `<table class="md"><thead><tr>${cells(body[0]).map((c) => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.slice(1).map((r) => `<tr>${cells(r).map((c) => `<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`; continue;
+    }
+    if (/^>\s?/.test(line)) { close(); out += `<blockquote>${inl(line.replace(/^>\s?/, ""))}</blockquote>`; i++; continue; }
+    if (!line.trim()) { close(); i++; continue; }
+    close(); out += `<p>${inl(line)}</p>`; i++;
+  }
+  close(); return out;
+}
+
 // ---------- state ----------
 const S = { projects: [], def: null, meta: null, timers: [], cleanup: [] };
 const repeat = (fn, ms) => { const id = setInterval(() => { if (!document.hidden) fn().catch(() => {}); }, ms); S.timers.push(id); return id; };
@@ -64,6 +90,8 @@ function renderSide() {
     <div class="sec-title">${esc(name)}</div>
     <div class="nav">
       <a href="#/p/${encodeURIComponent(name)}/tickets" class="${page === "tickets" ? "active" : ""}">🎫 Tickets</a>
+      <a href="#/p/${encodeURIComponent(name)}/plans" class="${page === "plans" ? "active" : ""}">📝 Plan &amp; hỏi đáp</a>
+      <a href="#/p/${encodeURIComponent(name)}/logs" class="${page === "logs" ? "active" : ""}">📜 Logs</a>
       <a href="#/p/${encodeURIComponent(name)}/config" class="${page === "config" ? "active" : ""}">⚙️ Config &amp; Upgrade</a>
       <a href="#/p/${encodeURIComponent(name)}/memory" class="${page === "memory" ? "active" : ""}">🧠 Memory của Claude</a>
     </div>` : "";
@@ -93,6 +121,8 @@ async function render() {
   if (r[0] === "new") return newProjectView(main);
   if (r[0] === "p" && r[1]) {
     if (r[2] === "t" && r[3]) return ticketView(main, r[1], r[3]);
+    if (r[2] === "plans") return plansView(main, r[1], r[3]);
+    if (r[2] === "logs") return logsView(main, r[1], r[3]);
     if (r[2] === "config") return configView(main, r[1]);
     if (r[2] === "memory") return memoryView(main, r[1]);
     return ticketsView(main, r[1]);
@@ -168,8 +198,16 @@ async function ticketView(main, name, tid) {
   const base = `/api/p/${encodeURIComponent(name)}`;
   let sel = sessionStorage.getItem(`agent:${tid}`) || null, etag = "", lastSig = "", d = null;
   main.innerHTML = `<div class="detail"><div class="crumb"><a href="#/p/${encodeURIComponent(name)}/tickets">← ${esc(name)}</a> / ${esc(tid)}</div><div id="dh"></div>
-    <div class="dgrid"><div class="dleft" id="dl"></div><div class="term" id="tm"></div></div></div>`;
+    <div class="dgrid"><div class="dleft" id="dl"></div><div class="rightcol"><div class="tabs"><button data-tab="term" class="on">▶ Terminal của agent</button><button data-tab="plan">📝 Plan${""}</button></div>
+      <div class="term" id="tm"></div><div class="doc" id="pd" hidden></div></div></div></div>`;
   const term = terminal($("#tm"));
+  let tab = sessionStorage.getItem(`tab:${tid}`) || "term";
+  const showTab = () => {
+    $$(".tabs button", main).forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+    $("#tm").hidden = tab !== "term"; $("#pd").hidden = tab !== "plan";
+    if (tab === "plan" && d) $("#pd").innerHTML = (d.epic_md ? `<div class="epicbox"><h2>Epic ${esc(d.ticket.epic)}</h2>${md(d.epic_md)}</div><hr>` : "") + (d.plan_md ? md(d.plan_md) : `<p class="dim">Chưa có file plan cho ${esc(tid)}.</p>`);
+  };
+  $$(".tabs button", main).forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; sessionStorage.setItem(`tab:${tid}`, tab); showTab(); }));
   const drawHead = () => {
     const t = d.ticket;
     $("#dh").innerHTML = `<div class="card"><div class="top" style="display:flex;gap:10px;align-items:flex-start"><span class="id mono" style="color:var(--brand);font-weight:700;font-size:16px">${t.id}</span>
@@ -196,7 +234,9 @@ async function ticketView(main, name, tid) {
     const nd = await api(`${base}/task/${encodeURIComponent(tid)}`);
     if (nd.error) throw new Error(nd.error);
     const sig = JSON.stringify(nd); if (sig === lastSig) return; lastSig = sig;
-    const first = !d; d = nd; const y = $("#dl") ? $("#dl").scrollTop : 0; drawHead(); drawLeft(); if ($("#dl")) $("#dl").scrollTop = y; if (first) await pullLog(true);
+    const first = !d; d = nd; const y = $("#dl") ? $("#dl").scrollTop : 0; drawHead(); drawLeft(); if ($("#dl")) $("#dl").scrollTop = y;
+    if (tab === "plan") { const py = $("#pd").scrollTop; showTab(); $("#pd").scrollTop = py; } else showTab();
+    if (first) await pullLog(true);
   };
   const pullLog = async (reset = false) => {
     if (!sel || !d) return;
@@ -207,6 +247,66 @@ async function ticketView(main, name, tid) {
   };
   try { await pullInfo(); } catch (e) { $("#dh").innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; return; }
   repeat(pullInfo, 3000); repeat(() => pullLog(false), 2000);
+}
+
+// ---------- /plan questions and answers ----------
+async function plansView(main, name, id) {
+  const base = `/api/p/${encodeURIComponent(name)}`; let plans = [], sel = id || null, lastSig = "";
+  main.innerHTML = `<div class="page" style="max-width:none"><div class="page-head"><h1>Plan &amp; hỏi đáp</h1><span class="badge">${esc(name)}</span></div>
+    <div class="notice" style="margin-bottom:14px">Các câu <code>/plan</code> bạn hỏi trong Telegram: Tech Lead đọc code, Manager tổng hợp. Chỉ đọc, không tạo task. Plan của từng ticket nằm ở tab <b>Plan</b> trong chi tiết ticket.</div>
+    <div class="mem"><div class="mem-list" id="pl"></div><div class="doc" id="pdoc"><p class="dim">Chọn một câu hỏi ở bên trái.</p></div></div></div>`;
+  const drawList = () => {
+    $("#pl").innerHTML = plans.map((p) => `<div class="mfile ${p.id === sel ? "sel" : ""}" data-p="${p.id}"><b>${esc(p.question.replace(/\s+/g, " ").slice(0, 110))}</b>
+      <small class="t">${esc(p.when)} · ${p.running ? "đang xử lý…" : p.answered ? "đã trả lời" : "chưa có câu trả lời"}</small></div>`).join("") || `<div class="empty" style="padding:20px">Chưa có câu <code>/plan</code> nào.</div>`;
+    $$("[data-p]", $("#pl")).forEach((el) => el.addEventListener("click", () => go(`p/${encodeURIComponent(name)}/plans/${el.dataset.p}`)));
+  };
+  const loadItem = async () => {
+    if (!sel) return; const it = await api(`${base}/plans/${sel}`);
+    $("#pdoc").innerHTML = `<h2>Câu hỏi</h2><blockquote>${esc(it.question).replace(/\n/g, "<br>")}</blockquote><div class="dim" style="margin:-6px 0 14px">${esc(it.when)}</div>
+      <h2>Trả lời</h2>${it.answer ? md(it.answer) : `<p class="dim">Chưa có câu trả lời (đang xử lý hoặc bị lỗi, xem log <code>plan</code>).</p>`}
+      ${it.findings ? `<details style="margin-top:18px"><summary>Phần Tech Lead đã đọc và phát hiện (trước khi Manager tổng hợp)</summary>${md(it.findings)}</details>` : ""}`;
+  };
+  const refresh = async () => { const r = await api(`${base}/plans`); const sig = JSON.stringify(r); if (sig === lastSig) return; lastSig = sig; plans = r.plans; if (!sel && plans[0]) { sel = plans[0].id; await loadItem(); } drawList(); };
+  try { await refresh(); if (sel) await loadItem(); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
+  repeat(refresh, 5000);
+}
+
+// ---------- the log files of the room ----------
+async function logsView(main, name, key) {
+  const base = `/api/p/${encodeURIComponent(name)}`;
+  let logs = [], sel = key || sessionStorage.getItem("logkey") || "activity", etag = "", lastSig = "";
+  const opt = { q: sessionStorage.getItem("log:q") || "", err: sessionStorage.getItem("log:err") === "1", tail: sessionStorage.getItem("log:tail") || "400000", pretty: sessionStorage.getItem("log:pretty") === "1" };
+  main.innerHTML = `<div class="page" style="max-width:none"><div class="page-head"><h1>Logs</h1><span class="badge">${esc(name)}</span><span class="grow"></span><span class="chip">log của cả phòng; log theo từng ticket ở chi tiết ticket</span></div>
+    <div class="mem" style="grid-template-columns:310px 1fr"><div class="mem-list" id="ll"></div><div class="rightcol">
+      <div class="logbar"><input type="text" id="lq" placeholder="lọc dòng (chữ hoặc regex, vd: T57|verify)" value="${esc(opt.q)}" spellcheck="false">
+        <label class="check"><input type="checkbox" id="lerr" ${opt.err ? "checked" : ""}> chỉ lỗi / cảnh báo</label>
+        <label class="check" id="lprw"><input type="checkbox" id="lpr" ${opt.pretty ? "checked" : ""}> dạng gọn</label>
+        <select id="ltail"><option value="100000">100 KB cuối</option><option value="400000">400 KB cuối</option><option value="2000000">2 MB cuối</option><option value="4000000">4 MB cuối</option></select>
+        <a class="btn" id="ldl" href="#" title="Tải cả file">⬇ tải</a></div><div class="term" id="lt"></div></div></div></div>`;
+  $("#ltail").value = opt.tail;
+  const term = terminal($("#lt"));
+  const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+  const ago = (s) => (s < 60 ? "vừa xong" : s < 3600 ? Math.floor(s / 60) + " phút trước" : s < 86400 ? Math.floor(s / 3600) + " giờ trước" : Math.floor(s / 86400) + " ngày trước");
+  const drawList = () => {
+    $("#ll").innerHTML = logs.map((l) => `<div class="mfile ${l.key === sel ? "sel" : ""}" data-k="${l.key}"><b>${l.age < 90 ? '<span class="dot work" style="display:inline-block;margin-right:6px"></span>' : ""}${esc(l.name)}</b>
+      <small>${esc(l.desc)}</small><small class="t">${kb(l.size)} · ${esc(ago(l.age))}${l.size === 0 ? " · trống" : ""}</small></div>`).join("") || `<div class="empty" style="padding:20px">Chưa có log nào.</div>`;
+    $$("[data-k]", $("#ll")).forEach((el) => el.addEventListener("click", () => { sel = el.dataset.k; sessionStorage.setItem("logkey", sel); etag = ""; history.replaceState(null, "", `#/p/${encodeURIComponent(name)}/logs/${sel}`); drawList(); pull(true); }));
+    $("#ldl").href = `${base}/logfile/${sel}/download`; $("#lprw").style.display = sel === "usage" ? "" : "none";
+  };
+  const pull = async (reset = false) => {
+    const l = logs.find((x) => x.key === sel); if (!l) { term.title("không có log"); term.set("", true); return; }
+    const qs = new URLSearchParams({ tail: opt.tail, q: opt.q, err: opt.err ? "1" : "0", pretty: opt.pretty ? "1" : "0", etag: reset ? "" : etag });
+    const r = await api(`${base}/logfile/${sel}?${qs}`); if (r.unchanged) return; etag = r.etag;
+    const filt = opt.q || opt.err ? ` · lọc: ${r.shown}/${r.lines} dòng` : ` · ${r.lines ?? 0} dòng`;
+    term.title(`${l.name} · ${kb(r.size || 0)}${r.from_start === false ? " · chỉ hiện phần cuối" : ""}${filt}`);
+    term.set(r.text || (opt.q || opt.err ? "(không có dòng nào khớp)" : "(trống)"), reset); if (reset) term.follow(true);
+  };
+  const reload = async () => { const r = await api(`${base}/logs`); const sig = JSON.stringify(r.logs.map((x) => [x.key, x.size, Math.floor(x.age / 30)])); if (sig === lastSig) return; lastSig = sig; logs = r.logs; if (!logs.some((x) => x.key === sel) && logs[0]) sel = logs[0].key; drawList(); };
+  let tmr; const changed = () => { opt.q = $("#lq").value; opt.err = $("#lerr").checked; opt.pretty = $("#lpr").checked; opt.tail = $("#ltail").value;
+    sessionStorage.setItem("log:q", opt.q); sessionStorage.setItem("log:err", opt.err ? "1" : "0"); sessionStorage.setItem("log:pretty", opt.pretty ? "1" : "0"); sessionStorage.setItem("log:tail", opt.tail); etag = ""; pull(true).catch((e) => toast(e.message, true)); };
+  $("#lq").addEventListener("input", () => { clearTimeout(tmr); tmr = setTimeout(changed, 300); }); ["#lerr", "#lpr", "#ltail"].forEach((x) => $(x).addEventListener("change", changed));
+  try { await reload(); drawList(); await pull(true); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }
+  repeat(reload, 5000); repeat(() => pull(false), 2000);
 }
 
 // ---------- config & upgrade ----------
