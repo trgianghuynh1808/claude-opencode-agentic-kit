@@ -57,6 +57,18 @@ def read(path, default=""):
         return default
 
 
+def now_ts():
+    """The current time. DASH_NOW_FILE (a file holding epoch seconds) overrides it: it lets a recorded task be replayed in a demo room
+    so elapsed times follow the replayed clock. Unset in normal use."""
+    f = os.environ.get("DASH_NOW_FILE")
+    if f:
+        try:
+            return float(open(f).read().strip())
+        except (OSError, ValueError):
+            pass
+    return datetime.now().timestamp()
+
+
 def epoch(s):
     try:
         return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp()
@@ -302,7 +314,7 @@ def github_info(t, env):
 
 def cmd_board():
     lines = ro.read_board()
-    now = datetime.now().timestamp()
+    now = now_ts()
     env = ro.read_env()
     ts = ro.tasks(lines)
     out = [public(view_of(t, lines, now)) for t in ts]
@@ -361,7 +373,7 @@ def cmd_task(tid):
     t = next((x for x in ro.tasks(lines) if x["id"] == tid), None)
     if not t:
         return {"error": f"không thấy {tid}"}
-    now = datetime.now().timestamp()
+    now = now_ts()
     v = view_of(t, lines, now)
     text = v["_text"]
     plan_w, code_w, verify_w = v["_windows"]
@@ -525,7 +537,7 @@ def log_dev(tid):
     t = next((x for x in ro.tasks(lines) if x["id"] == tid), None)
     if not t:
         return ""
-    now = datetime.now().timestamp()
+    now = now_ts()
     _, code_w, _ = windows(ticket_events(tid), now, running=t["state"] == "in_progress")
     if not code_w:
         return f"{C['dim']}(Dev chưa nhận việc cho {tid}){C['off']}"
@@ -693,7 +705,7 @@ def role_of_usage(row):
 
 
 def usage_by_role(days=7):
-    since = datetime.now().timestamp() - days * 86400
+    since = now_ts() - days * 86400
     out = {r["key"]: {"claude": 0, "opencode": 0, "tokens": 0, "cost": 0.0} for r in AGENT_ROLES}
     for line in read(f"{AG}/logs/usage.log").splitlines():
         if not line.startswith("{"):
@@ -800,7 +812,7 @@ def cmd_dev_set(payload):
 def cmd_agents():
     env = ro.read_env()
     until = env.get("ENGINES_UNTIL", "")
-    today = datetime.now().date()
+    today = datetime.fromtimestamp(now_ts()).date()
     expired = False
     days_left = None
     try:
@@ -885,7 +897,7 @@ def cmd_agents_preset(name, model="", until=""):
     if on:
         if until:
             try:
-                if datetime.strptime(until, "%Y-%m-%d").date() < datetime.now().date():
+                if datetime.strptime(until, "%Y-%m-%d").date() < datetime.fromtimestamp(now_ts()).date():
                     return {"ok": False, "error": "ngày hết hạn đã qua"}
             except ValueError:
                 return {"ok": False, "error": "ngày hết hạn phải dạng YYYY-MM-DD"}
@@ -945,7 +957,7 @@ OUT_CAP = 600_000
 
 def cmd_logs():
     out = []
-    now = datetime.now().timestamp()
+    now = now_ts()
     for key, rel, desc in LOG_FILES:
         f = f"{AG}/{rel}"
         if not os.path.exists(f):

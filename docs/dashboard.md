@@ -129,4 +129,6 @@ dashboard/
 └── data/           # git-ignored: default project, memory backups
 ```
 
+`DASH_NOW_FILE` (a file holding epoch seconds) overrides the clock of the data layer, so a recorded task can be replayed in a demo room with elapsed times that follow the replayed clock. Unset in normal use.
+
 Tests: `tools/test-agent-engines.sh` (the daemon's per-role engine choice, expiry and fallback), `tools/test-dashboard-agents.py`, `tools/test-dashboard-analyze.py` (every criterion on synthetic logs with known answers), `tools/test-dashboard-data.py` (data layer, logs and filters, /plan questions, config writes, `bash -n` check, readiness) and `node tools/test-dashboard-server.mjs` (token, Host, CSRF, the push events, log streaming, long polling, logs and download, plan routes, memory CRUD and conflicts, config over HTTP, create-project validation). They use a temp server and temp rooms: no real room, token or `~/.claude`.

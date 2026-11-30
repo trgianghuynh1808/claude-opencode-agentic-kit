@@ -176,7 +176,7 @@ def parse_tools(dd):
 
 # ---------- main ----------
 def compute(dd, rng="7d"):
-    now = datetime.now().timestamp()
+    now = dd.now_ts()
     rng = rng if rng in RANGES else "7d"
     span = RANGES[rng]
     since = now - span if span else 0
