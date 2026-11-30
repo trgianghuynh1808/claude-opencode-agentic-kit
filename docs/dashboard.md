@@ -8,6 +8,12 @@ kit dashboard url        # the address with the token
 kit dashboard stop|status|logs
 ```
 
+**Video walkthrough** (5 min, replayed from a real task): [watch on YouTube](https://youtu.be/xI1Gs0PJAgo).
+
+[![From a Telegram message to a merged commit](img/workflow-video.jpg)](https://youtu.be/xI1Gs0PJAgo)
+
+What it shows, in order: send `/task` on Telegram → the ticket appears → the Tech Lead's plan (read in the Plan tab) → the plan card and auto-approval on Telegram → the Dev's steps (progress bar, terminal, branch link) and its reports → verify, review and merge → the report with the verify screenshot → `/ship` → then a tour of Tickets, Analyze, Logs, Plan & hỏi đáp, Agents, Config & Upgrade and Memory. It is a replay of the real logs and messages, sped up; the Telegram window is a replica.
+
 No dependency to install: `dashboard/server.mjs` (Node ≥ 18) serves a plain HTML/JS page and shells out to the kit's own scripts. Port `4777` (`DASH_PORT`).
 
 ## Real time

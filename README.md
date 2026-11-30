@@ -1,5 +1,13 @@
 # claude-opencode-agentic-kit
 
+<p align="center">
+  <a href="https://youtu.be/xI1Gs0PJAgo" title="Watch the full workflow on YouTube">
+    <img src="docs/img/workflow-video.jpg" alt="Video: from a Telegram message to a merged commit, with the Claude + OpenCode agent kit" width="760">
+  </a>
+  <br>
+  <sub>▶ <a href="https://youtu.be/xI1Gs0PJAgo">Watch the full workflow (5 min)</a>: a task sent from Telegram, planned, coded, verified, merged and shipped, followed on the dashboard.</sub>
+</p>
+
 > **Claude plans, verifies, reviews and ships. OpenCode codes. You approve the plan — the rest runs on autopilot.**
 
 A small kit (a few bash scripts plus instruction files for the agents) that splits coding work between two agents:
@@ -154,7 +162,7 @@ git add -A && git commit -m "chore: add claude-opencode-agentic-kit"
 | [Single-project mode](docs/single-project.md) | Two terminals (Claude + OpenCode): daily use, the task file, difficulty labels and models, browser verification, branches and ship, configuration, logs, troubleshooting |
 | [Multi-room mode](docs/multi-room.md) | Unattended rooms from Telegram: the flow and task states, first-time setup, bot identities, the `kit` command, `/newroom` |
 | [Telegram commands and approvals](docs/telegram-commands.md) | Every command, the plan approval card, auto approval, notes for the approver, the ship card, `/plan` mode |
-| [Dashboard](docs/dashboard.md) | `kit dashboard`: a local web page for tickets and progress, a terminal per agent, settings and upgrade, Claude's memory files, creating a project |
+| [Dashboard](docs/dashboard.md) | `kit dashboard`: a local web page for tickets and progress, a terminal per agent, plans and Q&A, logs, Analyze charts, per-agent engine and model, settings and upgrade, Claude's memory files, creating a project. Includes a [video walkthrough](https://youtu.be/xI1Gs0PJAgo) |
 | [Operating a room](docs/operations.md) | Watching a room, `room.env`, Claude quota, troubleshooting |
 | [Developing the kit](docs/development.md) | Repository layout, tests, `sync-knowledge.sh` |
 
