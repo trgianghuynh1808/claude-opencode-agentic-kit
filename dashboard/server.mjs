@@ -1,0 +1,357 @@
+#!/usr/bin/env node
+// Local dashboard for the agent rooms. No dependency: Node's http + the kit's own scripts.
+//
+// Why it is careful: this page edits settings, runs `kit upgrade`, creates repos and edits files, so
+//   - it listens on 127.0.0.1 only (never 0.0.0.0), and answers only when the Host header is localhost / 127.0.0.1 (DNS rebinding),
+//   - every request needs the token (dashboard/.token, first visit via ?token=, then an HttpOnly cookie),
+//   - every request that changes something must carry the custom header `x-kit: 1` (a cross-site form cannot send it) and a same-origin Origin.
+//
+//   node dashboard/server.mjs            (usually through dashboard/dashboard.sh or `kit dashboard`)
+//   DASH_PORT=4777  AGENT_ROOMS_FILE=...  KIT_PROJECTS_DIR=...
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const KIT = path.dirname(HERE);
+const PUBLIC = path.join(HERE, "public");
+const DATA = process.env.DASH_DATA_DIR || path.join(HERE, "data");
+const PORT = Number(process.env.DASH_PORT || 4777);
+const HOST = "127.0.0.1";
+const ROOMS_FILE = process.env.AGENT_ROOMS_FILE || path.join(KIT, "bridge-bot", "rooms.json");
+const PROJECTS_DIR = process.env.KIT_PROJECTS_DIR || path.join(os.homedir(), "Documents", "projects");
+const KIT_BIN = path.join(KIT, "kit");
+const DASH_DATA = path.join(HERE, "dash_data.py");
+fs.mkdirSync(DATA, { recursive: true });
+
+// ---------- token ----------
+const TOKEN_FILE = process.env.DASH_TOKEN_FILE || path.join(HERE, ".token");
+function loadToken() {
+  try { const t = fs.readFileSync(TOKEN_FILE, "utf8").trim(); if (t.length >= 32) return t; } catch { /* create below */ }
+  const t = crypto.randomBytes(24).toString("hex");
+  fs.writeFileSync(TOKEN_FILE, t + "\n", { mode: 0o600 });
+  return t;
+}
+const TOKEN = loadToken();
+const safeEq = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+// ---------- helpers ----------
+const json = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }); res.end(b); };
+const fail = (res, code, msg) => json(res, code, { error: msg });
+async function bodyOf(req, limit = 2_000_000) {
+  const chunks = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > limit) throw new Error("body quá lớn"); chunks.push(c); }
+  const t = Buffer.concat(chunks).toString("utf8");
+  if (!t) return {};
+  try { return JSON.parse(t); } catch { throw new Error("JSON không hợp lệ"); }
+}
+const run = (cmd, args, opts = {}) => new Promise((resolve) => {
+  const p = execFile(cmd, args, { maxBuffer: 64 * 1024 * 1024, timeout: opts.timeout ?? 60_000, cwd: opts.cwd, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } },
+    (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) }));
+  if (opts.input !== undefined) { p.stdin.end(opts.input); }
+});
+async function py(project, args, input) {
+  const r = await run("python3", ["-I", DASH_DATA, ...args], { cwd: project.path, input });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || "python lỗi").trim().split("\n").slice(-3).join(" | "));
+  try { return JSON.parse(r.stdout); } catch { throw new Error("dash_data trả dữ liệu không đọc được: " + r.stdout.slice(0, 120)); }
+}
+
+// ---------- registry, default project ----------
+function rooms() {
+  try { return (JSON.parse(fs.readFileSync(ROOMS_FILE, "utf8")).rooms || []).filter((r) => r && r.name && r.path); } catch { return []; }
+}
+const STATE_FILE = path.join(DATA, "state.json");
+function state() { try { return JSON.parse(fs.readFileSync(STATE_FILE, "utf8")); } catch { return {}; } }
+function saveState(s) { fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2)); }
+function projectOf(name) { return rooms().find((r) => r.name === name) || null; }
+const tmuxHas = async (name) => (await run("tmux", ["has-session", "-t", `room-${name}`], { timeout: 5000 })).code === 0;
+function readKv(file) {
+  const out = {};
+  try { for (const l of fs.readFileSync(file, "utf8").split("\n")) { const m = l.match(/^([A-Z_][A-Z0-9_]*)="?([^"\n]*)"?\s*$/); if (m) out[m[1]] = m[2]; } } catch { /* none */ }
+  return out;
+}
+// dotenv-style (what `node --env-file` understands): quotes, and a trailing "  # comment" on unquoted values
+function readDotenv(file) {
+  const out = {};
+  let text = ""; try { text = fs.readFileSync(file, "utf8"); } catch { return out; }
+  for (const raw of text.split("\n")) {
+    const l = raw.trim(); if (!l || l.startsWith("#")) continue;
+    const m = l.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/); if (!m) continue;
+    let v = m[2];
+    const q = v[0];
+    if (q === '"' || q === "'") { const end = v.indexOf(q, 1); v = end > 0 ? v.slice(1, end) : v.slice(1); } else { v = v.replace(/\s+#.*$/, "").trim(); }
+    out[m[1]] = v;
+  }
+  return out;
+}
+const read = (f, d = "") => { try { return fs.readFileSync(f, "utf8"); } catch { return d; } };
+let ghCache = { at: 0, ok: false };
+async function ghLoggedIn() {   // `gh auth status` calls GitHub: do not run it on every refresh of the page
+  if (Date.now() - ghCache.at > 60_000) ghCache = { at: Date.now(), ok: (await run("gh", ["auth", "status"], { timeout: 8000 })).code === 0 };
+  return ghCache.ok;
+}
+const kitHead = async () => (await run("git", ["-C", KIT, "rev-parse", "--short", "HEAD"], { timeout: 5000 })).stdout.trim();
+
+async function projectSummary(r, def) {
+  const exists = fs.existsSync(r.path);
+  const env = exists ? readKv(path.join(r.path, ".agents", "room.env")) : {};
+  const board = exists ? read(path.join(r.path, ".agents", "board.md")) : "";
+  const tasks = [...board.matchAll(/^- \[( |x)\] `(T\d+)` \[(\w+)\]/gm)].map((m) => ({ id: m[2], state: m[3], done: m[1] === "x" }));
+  const open = tasks.filter((t) => !t.done);
+  return {
+    name: r.name, path: r.path, topic: r.topicId, exists, default: def === r.name,
+    running: exists ? await tmuxHas(r.name) : false, auto_mode: env.AUTO_MODE === "true",
+    phase: (board.match(/^- \*\*Current Phase:\*\*\s*(\S+)/m) || [])[1] || "",
+    open: open.length, total: tasks.length, current: open[0] ? { id: open[0].id, state: open[0].state } : null,
+    kit_version: read(path.join(r.path, ".agents", "kit-version")).trim(),
+  };
+}
+
+// ---------- jobs (upgrade, create project): output is polled ----------
+const jobs = new Map();
+function newJob(title) {
+  const id = crypto.randomBytes(6).toString("hex");
+  const job = { id, title, lines: [], done: false, code: null, started: Date.now(), result: null };
+  jobs.set(id, job);
+  if (jobs.size > 40) jobs.delete(jobs.keys().next().value);
+  return job;
+}
+const jlog = (job, text) => { for (const l of String(text).split("\n")) if (l.length) job.lines.push(l); if (job.lines.length > 5000) job.lines.splice(0, 1000); };
+function jobSpawn(job, cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { cwd: opts.cwd || KIT, env: { ...process.env, ...(opts.env || {}), TERM: "dumb" }, stdio: ["ignore", "pipe", "pipe"] });
+    p.stdout.on("data", (d) => jlog(job, d.toString()));
+    p.stderr.on("data", (d) => jlog(job, d.toString()));
+    p.on("error", (e) => { jlog(job, "lỗi chạy lệnh: " + e.message); resolve(1); });
+    p.on("close", (c) => resolve(c ?? 1));
+  });
+}
+
+// ---------- memory of Claude: ~/.claude/projects/<path with every non-alphanumeric as ->/memory ----------
+const encodePath = (p) => p.replace(/[^A-Za-z0-9]/g, "-");
+const memoryDir = (project) => path.join(os.homedir(), ".claude", "projects", encodePath(project.path), "memory");
+const MEM_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}\.md$/;
+function frontmatter(text) {
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  const out = {};
+  if (m) for (const l of m[1].split("\n")) { const k = l.match(/^(\w+):\s*(.*)$/); if (k) out[k[1]] = k[2].trim(); else { const t = l.match(/^\s+type:\s*(.*)$/); if (t) out.type = t[1].trim(); } }
+  return out;
+}
+function backupFile(file, kind) {
+  if (!fs.existsSync(file)) return;
+  const dir = path.join(DATA, "backups", kind);
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  fs.copyFileSync(file, path.join(dir, `${path.basename(file)}.${stamp}`));
+  const mine = fs.readdirSync(dir).filter((f) => f.startsWith(path.basename(file) + ".")).sort();
+  for (const old of mine.slice(0, Math.max(0, mine.length - 20))) fs.unlinkSync(path.join(dir, old));
+}
+function writeAtomic(file, content) { const tmp = file + ".tmp-" + process.pid; fs.writeFileSync(tmp, content); fs.renameSync(tmp, file); }
+
+// ---------- Telegram (create the Topic of a new project in the bridge's group) ----------
+async function createTopic(title) {
+  const env = readDotenv(path.join(KIT, "bridge-bot", ".env"));
+  if (!env.BOT_TOKEN || !env.TELEGRAM_CHAT_ID) throw new Error("bridge-bot/.env chưa có BOT_TOKEN hoặc TELEGRAM_CHAT_ID");
+  const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/createForumTopic`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: Number(env.TELEGRAM_CHAT_ID), name: title }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!d.ok) throw new Error(`Telegram từ chối tạo Topic: ${d.description || r.status}. Kiểm tra group đã bật Topics và bot là admin có quyền quản lý Topics.`);
+  return d.result.message_thread_id;
+}
+
+// ---------- API ----------
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
+const TID_RE = /^T\d{1,4}$/;
+const AGENTS = new Set(["manager", "techlead", "dev", "activity"]);
+
+async function api(req, res, url) {
+  const m = (re) => url.pathname.match(re);
+  const method = req.method;
+  let r;
+
+  if (url.pathname === "/api/meta" && method === "GET") {
+    const bridge = (await run("tmux", ["has-session", "-t", "agent-bridge"], { timeout: 5000 })).code === 0;
+    const env = readDotenv(path.join(KIT, "bridge-bot", ".env"));
+    return json(res, 200, { kit_dir: KIT, kit_version: await kitHead(), bridge_running: bridge, telegram_ready: !!(env.BOT_TOKEN && env.TELEGRAM_CHAT_ID),
+      projects_dir: PROJECTS_DIR, port: PORT, gh: await ghLoggedIn() });
+  }
+  if (url.pathname === "/api/projects" && method === "GET") {
+    const all = rooms();
+    const chosen = state().default;   // the starred project; when none is starred (or it was removed) the first one is the default
+    const def = all.some((x) => x.name === chosen) ? chosen : (all[0] && all[0].name) || null;
+    const list = await Promise.all(all.map((x) => projectSummary(x, def)));
+    return json(res, 200, { projects: list, default: def });
+  }
+  if (url.pathname === "/api/default" && method === "POST") {
+    const b = await bodyOf(req);
+    if (!projectOf(b.name)) return fail(res, 404, "không thấy project");
+    const s = state(); s.default = b.name; saveState(s);
+    return json(res, 200, { ok: true, default: b.name });
+  }
+  if ((r = m(/^\/api\/jobs\/([a-f0-9]+)$/)) && method === "GET") {
+    const job = jobs.get(r[1]);
+    if (!job) return fail(res, 404, "job không tồn tại");
+    const from = Number(url.searchParams.get("from") || 0);
+    return json(res, 200, { id: job.id, title: job.title, lines: job.lines.slice(from), next: job.lines.length, done: job.done, code: job.code, result: job.result });
+  }
+  if (url.pathname === "/api/projects" && method === "POST") return createProject(req, res);
+
+  if ((r = m(/^\/api\/p\/([^/]+)\/(.+)$/))) {
+    const project = projectOf(decodeURIComponent(r[1]));
+    if (!project) return fail(res, 404, "không thấy project");
+    if (!fs.existsSync(project.path)) return fail(res, 404, "thư mục project không còn tồn tại: " + project.path);
+    const sub = r[2];
+    try {
+      let s;
+      if (sub === "board" && method === "GET") return json(res, 200, { ...(await py(project, ["board"])), running: await tmuxHas(project.name), topic: project.topicId, path: project.path });
+      if ((s = sub.match(/^task\/(T\d+)$/)) && method === "GET") { if (!TID_RE.test(s[1])) return fail(res, 400, "mã ticket sai"); return json(res, 200, await py(project, ["task", s[1]])); }
+      if ((s = sub.match(/^log\/(\w+)\/(T\d+)$/)) && method === "GET") {
+        if (!AGENTS.has(s[1]) || !TID_RE.test(s[2])) return fail(res, 400, "agent hoặc ticket sai");
+        return json(res, 200, await py(project, ["log", s[1], s[2], url.searchParams.get("etag") || ""]));
+      }
+      if (sub === "config" && method === "GET") return json(res, 200, await py(project, ["config"]));
+      if (sub === "config" && method === "POST") {
+        const b = await bodyOf(req);
+        if (!/^[A-Z_]{3,40}$/.test(String(b.key))) return fail(res, 400, "khóa sai");
+        return json(res, 200, await py(project, ["config-set", String(b.key), String(b.value ?? "")]));
+      }
+      if (sub === "config-sh" && method === "GET") return json(res, 200, await py(project, ["config-sh"]));
+      if (sub === "config-sh" && method === "POST") {
+        const b = await bodyOf(req, 500_000);
+        if (typeof b.text !== "string") return fail(res, 400, "thiếu nội dung");
+        return json(res, 200, await py(project, ["config-sh-write"], b.text));
+      }
+      if (sub === "readiness" && method === "GET") return json(res, 200, { ...(await py(project, ["readiness"])), kit_head: await kitHead() });
+      if (sub === "upgrade" && method === "POST") {
+        const b = await bodyOf(req);
+        const job = newJob(`kit upgrade ${project.name}`);
+        jlog(job, `$ kit upgrade ${project.name}${b.force ? "  (KIT_UPGRADE_FORCE=1: bỏ qua việc đang chờ bạn)" : ""}`);
+        jobSpawn(job, KIT_BIN, ["upgrade", project.name], { env: b.force ? { KIT_UPGRADE_FORCE: "1" } : {} }).then((code) => { job.done = true; job.code = code; });
+        return json(res, 200, { job: job.id });
+      }
+      if (sub === "memory" && method === "GET") {
+        const dir = memoryDir(project);
+        if (!fs.existsSync(dir)) return json(res, 200, { dir, exists: false, files: [] });
+        const files = fs.readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => {
+          const st = fs.statSync(path.join(dir, f)); const text = fs.readFileSync(path.join(dir, f), "utf8"); const fm = frontmatter(text);
+          return { name: f, size: st.size, mtime: st.mtime.toISOString(), title: fm.name || "", description: fm.description || "", type: fm.type || "" };
+        }).sort((a, b) => (a.name === "MEMORY.md" ? -1 : b.name === "MEMORY.md" ? 1 : a.name.localeCompare(b.name)));
+        return json(res, 200, { dir, exists: true, files });
+      }
+      if (sub === "memory/file") {
+        const name = url.searchParams.get("name") || "";
+        if (!MEM_NAME.test(name)) return fail(res, 400, "tên file không hợp lệ (chỉ chữ, số, . _ - và đuôi .md)");
+        const dir = memoryDir(project); const file = path.join(dir, name);
+        if (method === "GET") { if (!fs.existsSync(file)) return fail(res, 404, "không thấy file"); const st = fs.statSync(file); return json(res, 200, { name, content: fs.readFileSync(file, "utf8"), mtime: st.mtime.toISOString(), size: st.size }); }
+        if (method === "PUT" || method === "POST") {
+          const b = await bodyOf(req, 1_000_000);
+          if (typeof b.content !== "string") return fail(res, 400, "thiếu nội dung");
+          if (method === "POST" && fs.existsSync(file)) return fail(res, 409, "file đã tồn tại");
+          if (method === "PUT") {
+            if (!fs.existsSync(file)) return fail(res, 404, "không thấy file");
+            if (b.mtime && fs.statSync(file).mtime.toISOString() !== b.mtime) return fail(res, 409, "file vừa bị đổi ở nơi khác (Claude hoặc bạn). Tải lại rồi sửa tiếp để không ghi đè.");
+          }
+          fs.mkdirSync(dir, { recursive: true });
+          backupFile(file, encodePath(project.path));
+          writeAtomic(file, b.content);
+          return json(res, 200, { ok: true, mtime: fs.statSync(file).mtime.toISOString() });
+        }
+        if (method === "DELETE") {
+          if (!fs.existsSync(file)) return fail(res, 404, "không thấy file");
+          backupFile(file, encodePath(project.path)); fs.unlinkSync(file);
+          return json(res, 200, { ok: true });
+        }
+      }
+    } catch (e) { return fail(res, 500, e.message); }
+    return fail(res, 404, "API không tồn tại");
+  }
+  return fail(res, 404, "API không tồn tại");
+}
+
+async function createProject(req, res) {
+  const b = await bodyOf(req);
+  const name = String(b.name || "").trim();
+  const port = Number(b.port);
+  const vis = ["public", "private", "none"].includes(b.github) ? b.github : "public";
+  if (!NAME_RE.test(name)) return fail(res, 400, "Tên project chỉ gồm chữ, số, '.', '_' và '-' (tối đa 61 ký tự)");
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return fail(res, 400, "Port phải là số từ 1024 đến 65535");
+  if (rooms().some((x) => x.name === name)) return fail(res, 409, "Đã có project tên này");
+  const dir = path.join(PROJECTS_DIR, name);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) return fail(res, 409, `Thư mục ${dir} đã tồn tại và không rỗng`);
+  if (rooms().some((x) => String(readKv(path.join(x.path, ".agents", "room.env")).APP_PORT) === String(port))) return fail(res, 409, `Port ${port} đang được project khác dùng`);
+  if (vis !== "none") {
+    if (!(await ghLoggedIn())) return fail(res, 400, "gh chưa đăng nhập (chạy `gh auth login`) hoặc chọn không tạo repo GitHub");
+  }
+  const job = newJob(`Tạo project ${name}`);
+  json(res, 200, { job: job.id });
+  (async () => {
+    try {
+      jlog(job, `▶ Tạo Topic Telegram project-${name}…`);
+      const topic = await createTopic(`project-${name}`);
+      jlog(job, `✔ Topic #${topic} đã tạo trong group`);
+      const args = ["new", name, "--port", String(port), "--topic", String(topic), "--yes", vis === "none" ? "--no-github" : `--${vis}`];
+      if (b.agents) args.push("--agents");
+      jlog(job, `$ kit ${args.join(" ")}`);
+      const code = await jobSpawn(job, KIT_BIN, args);
+      job.code = code;
+      if (code !== 0) { jlog(job, `✘ kit thoát với mã ${code}. Topic #${topic} vẫn còn trong Telegram, bạn có thể xoá tay hoặc chạy lại.`); }
+      else {
+        const room = projectOf(name);
+        if (room) {
+          const say = (role, text) => run("python3", ["-I", path.join(KIT, "scripts", "room-ops.py"), "say", role, text], { cwd: room.path, timeout: 15000 });
+          await say("manager", `Phòng **project-${name}** đã sẵn sàng (tạo từ dashboard) 🚀\\n\\n- Thư mục: \`${room.path}\`\\n- Port dev server: \`${port}\`\\n\\nGõ \`/health\` để kiểm tra các agent, \`/task <việc>\` để giao việc.`);
+          await say("techlead", "Chào bạn, mình là **Tech Lead** 🛠\\nMình sẽ lên plan, verify và review cho project này nha.");
+          await say("dev", "Hello! Mình là **Senior Dev** ⌨️\\nMình lo viết code và chạy test. Rất vui được làm việc cùng bạn! 💪");
+        }
+        const gh = job.lines.map((l) => l.match(/https:\/\/github\.com\/\S+/)).find(Boolean);
+        job.result = { name, topic, repo: gh ? gh[0] : null };
+        jlog(job, `✔ Xong. Project ${name} đã có trong dashboard.`);
+      }
+    } catch (e) { jlog(job, "✘ " + e.message); job.code = 1; }
+    job.done = true;
+  })();
+}
+
+// ---------- static + auth ----------
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json" };
+function serveStatic(req, res, pathname) {
+  let rel = pathname === "/" ? "/index.html" : pathname;
+  const file = path.normalize(path.join(PUBLIC, rel));
+  if (!file.startsWith(PUBLIC + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end("not found"); }
+  res.writeHead(200, { "content-type": TYPES[path.extname(file)] || "application/octet-stream", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  fs.createReadStream(file).pipe(res);
+}
+const cookieOf = (req, name) => (req.headers.cookie || "").split(/;\s*/).map((c) => c.split("=")).find(([k]) => k === name)?.[1] || "";
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const host = String(req.headers.host || "");
+    if (![`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(host)) { res.writeHead(403); return res.end("forbidden host"); }
+    const url = new URL(req.url, `http://${host}`);
+    const qt = url.searchParams.get("token");
+    if (qt && safeEq(qt, TOKEN)) {   // first visit: keep the token out of the address bar and history
+      res.writeHead(302, { "set-cookie": `kit_dash=${TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`, location: url.pathname === "/" ? "/" : url.pathname });
+      return res.end();
+    }
+    const authed = safeEq(cookieOf(req, "kit_dash"), TOKEN) || safeEq(String(req.headers["x-kit-token"] || ""), TOKEN);
+    if (!authed) {
+      res.writeHead(401, { "content-type": "text/html; charset=utf-8" });
+      return res.end("<!doctype html><meta charset=utf-8><title>Dashboard</title><body style='font:16px system-ui;padding:40px;background:#111;color:#ddd'><h2>Cần token</h2><p>Mở dashboard bằng lệnh <code>kit dashboard open</code> (nó mở đúng địa chỉ kèm token).</p>");
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      const origin = req.headers.origin;
+      if (req.headers["x-kit"] !== "1" || (origin && new URL(origin).host !== host)) return fail(res, 403, "yêu cầu bị từ chối (thiếu x-kit hoặc sai nguồn)");
+    }
+    if (url.pathname.startsWith("/api/")) return await api(req, res, url);
+    return serveStatic(req, res, url.pathname);
+  } catch (e) {
+    if (!res.headersSent) fail(res, 500, e.message); else res.end();
+  }
+});
+server.listen(PORT, HOST, () => console.log(`Dashboard: http://${HOST}:${PORT}/?token=${TOKEN}`));

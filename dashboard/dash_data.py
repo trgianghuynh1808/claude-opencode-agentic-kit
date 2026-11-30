@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""Data layer of the dashboard. Reads a project's room (board, task files, logs, room.env) and prints JSON on stdout.
+
+Run with the PROJECT ROOT as the working directory (the server does that):
+  dash_data.py board                       tickets with stage, percent, steps and dependencies
+  dash_data.py task <id>                   one ticket: steps, tests, verify, pipeline, agents, hand-offs, commits, usage
+  dash_data.py log <agent> <id> [etag]     the terminal text of one agent for one ticket (manager|techlead|dev|activity)
+  dash_data.py config                      every editable setting with its current value
+  dash_data.py config-set <key> <value>    change one setting (validated)
+  dash_data.py config-sh                   .agents/config.sh as text
+  dash_data.py config-sh-write             new .agents/config.sh on stdin (bash -n checked, old one saved)
+  dash_data.py readiness                   can `kit upgrade` run now, and why not
+
+Everything is read from files that already exist (no change to a running room); the only writes are config-set and config-sh-write.
+"""
+import collections
+import glob
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KIT = os.path.dirname(HERE)
+AG = ".agents"
+
+
+def load_room_ops():
+    spec = importlib.util.spec_from_file_location("room_ops_dash", os.path.join(KIT, "scripts", "room-ops.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ro = load_room_ops()
+
+
+# ---------- small helpers ----------
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def epoch(s):
+    try:
+        return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp()
+    except ValueError:
+        return 0.0
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
+
+
+def fmt_dur(sec):
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m{sec % 60:02d}s"
+    return f"{sec // 3600}h{(sec % 3600) // 60:02d}m"
+
+
+def strip_ansi(s):
+    return re.sub(r"\x1b\[[0-9;]*m", "", s)
+
+
+# ---------- events of a ticket, from manager.log (full timestamps, never cleaned after /ship) ----------
+EV_RE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] ([▶✔⚠⛔⚙]) (?:(techlead|manager): )?(T\d+)\b ?(.*)$")
+
+
+def kind_of(label):
+    if "tách task" in label:
+        return "split"
+    if "lên plan" in label or "sửa plan" in label:
+        return "plan"
+    if "verify" in label:
+        return "verify"
+    if "kiểm tra plan" in label:
+        return "check"
+    return "other"
+
+
+def ticket_events(tid):
+    out = []
+    for line in read(f"{AG}/logs/manager.log").splitlines():
+        m = EV_RE.match(line)
+        if not m or m.group(4) != tid:
+            continue
+        rest = m.group(5)
+        eng = re.search(r"\[opencode ([^\]]+)\]", rest)
+        model = re.search(r"\[([a-z0-9.-]+)\]", rest)
+        label = re.sub(r"\s*\[.*$", "", rest).strip()
+        out.append({"ts": epoch(m.group(1)), "when": m.group(1), "mark": m.group(2), "who": m.group(3) or "daemon",
+                    "label": label, "kind": kind_of(label), "engine": ("opencode" if eng else ("claude" if m.group(3) == "techlead" else "")),
+                    "model": (eng.group(1) if eng else (model.group(1) if model and m.group(3) == "techlead" else ""))})
+    return out
+
+
+def windows(events, now, running=True):
+    """(plan windows, code windows, verify windows) as [(start, end, ok)] derived from ▶/✔ pairs.
+    Code time = from the end of the plan (or of the last verify) to the next verify start, the daemon being quiet while OpenCode codes."""
+    plan, verify, code = [], [], []
+    open_ev = {}
+    last_end = None
+    for e in events:
+        k = e["kind"]
+        if k not in ("plan", "verify", "split"):
+            continue
+        if e["mark"] == "▶":
+            open_ev[k] = e
+            if k == "verify" and last_end is not None:
+                code.append((last_end, e["ts"], True))
+                last_end = None
+        elif e["mark"] in ("✔", "⚠") and k in open_ev:
+            s = open_ev.pop(k)
+            (plan if k in ("plan", "split") else verify).append((s["ts"], e["ts"], e["mark"] == "✔"))
+            if e["mark"] == "✔":
+                last_end = e["ts"]
+    for k, s in open_ev.items():   # still running
+        (plan if k in ("plan", "split") else verify).append((s["ts"], now, None))
+    if last_end is not None and running:   # OpenCode is (presumably) coding right now
+        code.append((last_end, now, None))
+    return plan, code, verify
+
+
+# ---------- ticket view ----------
+STAGE_ORDER = ["plan", "code", "verify", "merge"]
+PLAN_PCT = {"splitting": 2, "pending": 0, "planning": 5, "plan_ready": 10, "awaiting_plan": 10, "needs_info": 5, "approved": 14, "revise": 8}
+WAIT_STATES = ("awaiting_plan", "needs_info", "BLOCKED")
+
+
+def dev_status(slug):
+    for f in glob.glob(f"{AG}/status/*{slug}*.status"):
+        parts = read(f).split()
+        if parts:
+            return parts[0]
+    return ""
+
+
+def steps_of(slug):
+    text = ro.plan_text(slug)
+    steps = [{"n": int(m.group(2)), "done": m.group(1) == "x", "level": m.group(3) or "", "text": m.group(4)}
+             for m in ro.STEP_RE.finditer(text)]
+    # a step crossed out (~~...~~) was replaced by others: it must not count
+    for s in steps:
+        s["replaced"] = s["text"].startswith("~~")
+    return text, steps
+
+
+def tests_of(text):
+    names = {}
+    for m in re.finditer(r"^- \[[ x]\] (T\d+)\. (.*?)(?: — (.*?))?(?: — (\S+\.spec\.\w+))?\s*$", text, re.M):
+        names[m.group(1)] = {"id": m.group(1), "name": m.group(2).strip(), "what": (m.group(3) or "").strip(), "file": m.group(4) or ""}
+    status = dict(re.findall(r"^\s*- (T\d+): (PASS|FAIL|chưa viết)", "\n".join(ro.section_lines(text, "Test status")), re.M))
+    out = []
+    for tid in sorted(set(names) | set(status), key=lambda x: int(x[1:])):
+        d = names.get(tid, {"id": tid, "name": "", "what": "", "file": ""})
+        d["status"] = status.get(tid, "")
+        out.append(d)
+    return out
+
+
+def view_of(t, lines, now):
+    """Everything the board needs about one ticket, without reading logs."""
+    slug = t["slug"]
+    text, steps = steps_of(slug)
+    real = [s for s in steps if not s["replaced"]]
+    done_n = sum(1 for s in real if s["done"])
+    total = len(real)
+    ev = ticket_events(t["id"])
+    plan_w, code_w, verify_w = windows(ev, now, running=t["state"] == "in_progress")
+    ds = dev_status(slug)
+    verify_res = (re.findall(r"^VERIFY:\s*(PASS|FAIL)", text, re.M) or [""])[-1]
+    st = t["state"]
+    if st == "shipped":
+        stage, pct = "shipped", 100
+    elif st == "done":
+        stage, pct = "merged", 100
+    elif st == "cancelled":
+        stage, pct = "cancelled", 0
+    elif st == "in_progress":
+        verifying = bool(verify_w and verify_w[-1][2] is None) or ds == "done"
+        if verifying:
+            stage, pct = "verify", 80 + (10 if verify_res == "PASS" else 0)
+        else:
+            stage, pct = "code", 15 + (int(60 * done_n / total) if total else 0)
+    elif st == "BLOCKED":
+        stage, pct = ("code" if steps else "plan"), (15 + (int(60 * done_n / total) if total else 0) if steps else 0)
+    else:
+        stage, pct = "plan", PLAN_PCT.get(st, 0)
+    verdict, dep = ro.deps_status(lines, t) if t["after"] else ("OK", None)
+    started = min([w[0] for w in plan_w + code_w + verify_w] or [0])
+    ended = max([w[1] for w in plan_w + code_w + verify_w if w[2] is not None] or [0]) if st in ("done", "shipped") else 0
+    return {
+        "id": t["id"], "state": st, "title": t["title"], "slug": slug, "after": t["after"], "epic": t["epic"], "done": t["done"],
+        "stage": stage, "percent": pct, "steps_done": done_n, "steps_total": total, "verify": verify_res,
+        "held": verdict != "OK", "held_by": dep, "dev_status": ds,
+        "started": iso(started), "ended": iso(ended), "duration": fmt_dur((ended or now) - started) if started else "",
+        "waiting_user": st in WAIT_STATES,
+        "_text": text, "_steps": steps, "_events": ev, "_windows": (plan_w, code_w, verify_w),
+    }
+
+
+def public(v):
+    return {k: val for k, val in v.items() if not k.startswith("_")}
+
+
+def cmd_board():
+    lines = ro.read_board()
+    now = datetime.now().timestamp()
+    env = ro.read_env()
+    ts = ro.tasks(lines)
+    out = [public(view_of(t, lines, now)) for t in ts]
+    return {
+        "project": env.get("PROJECT_NAME") or os.path.basename(os.getcwd()),
+        "auto_mode": env.get("AUTO_MODE") == "true", "phase": ro.get_phase(lines),
+        "plan_approval": env.get("PLAN_APPROVAL", "auto"), "staging": env.get("STAGING_BRANCH", "staging"),
+        "topic": env.get("TELEGRAM_TOPIC_ID", ""), "port": env.get("APP_PORT", ""),
+        "plan_engine": env.get("PLAN_ENGINE", "claude"), "plan_model": env.get("PLAN_MODEL", ""),
+        "tasks": out,
+    }
+
+
+# ---------- one ticket ----------
+def usage_rows(tid):
+    rows = []
+    for line in read(f"{AG}/logs/usage.log").splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if str(r.get("label", "")).startswith(tid + " "):
+            rows.append(r)
+    return rows
+
+
+def dev_runs(since=None, until=None):
+    """Runs of OpenCode (headers of run.log) as [{ts, title, model, start, end}] byte ranges, optionally inside a time window."""
+    try:
+        data = open(f"{AG}/run.log", "rb").read()
+    except OSError:
+        return [], b""
+    hs = list(re.finditer(rb"^=== (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \xc2\xb7 (.*?) \xc2\xb7 (.*?) ===$", data, re.M))
+    runs = []
+    for i, m in enumerate(hs):
+        ts = epoch(m.group(1).decode())
+        if (since is not None and ts < since - 5) or (until is not None and ts > until + 5):
+            continue
+        end = hs[i + 1].start() if i + 1 < len(hs) else len(data)
+        runs.append({"ts": ts, "title": m.group(2).decode(errors="replace"), "model": m.group(3).decode(errors="replace"),
+                     "start": m.start(), "end": end})
+    return runs, data
+
+
+def cmd_task(tid):
+    lines = ro.read_board()
+    t = next((x for x in ro.tasks(lines) if x["id"] == tid), None)
+    if not t:
+        return {"error": f"không thấy {tid}"}
+    now = datetime.now().timestamp()
+    v = view_of(t, lines, now)
+    text = v["_text"]
+    plan_w, code_w, verify_w = v["_windows"]
+    env = ro.read_env()
+    usage = usage_rows(tid)
+    cost = sum(float(r.get("cost_usd") or 0) for r in usage)
+    tl_rows = [r for r in usage if r.get("role") == "techlead"]
+    last_tl = tl_rows[-1] if tl_rows else {}
+    combos = []   # who really did each kind of call: the plan may run on OpenCode (GPT) while verify runs on Claude
+    for r in tl_rows:
+        k = kind_of(str(r.get("label", "")).split(" ", 1)[-1])
+        txt = f"{r.get('engine') or 'claude'} {r.get('model') or ''}".strip() + f" ({'plan' if k in ('plan', 'split') else k})"
+        if txt not in combos:
+            combos.append(txt)
+    # Dev model(s) from the OpenCode runs inside the code windows
+    models = []
+    n_runs = 0
+    for s, e, _ in code_w:
+        rs, _ = dev_runs(s, e)
+        n_runs += len(rs)
+        for r in rs:
+            if r["model"] not in models:
+                models.append(r["model"])
+    stage = v["stage"]
+
+    def sdur(ws):
+        return fmt_dur(sum(e - s for s, e, _ in ws)) if ws else ""
+
+    def pstate(key):
+        order = {"plan": 0, "code": 1, "verify": 2, "merge": 3}
+        cur = {"plan": 0, "code": 1, "verify": 2, "merged": 3, "shipped": 4}.get(stage, 0)
+        if v["state"] in ("BLOCKED",) and key == stage:
+            return "blocked"
+        if v["state"] == "cancelled":
+            return "todo"
+        if order[key] < cur:
+            return "done"
+        if order[key] == cur:
+            return "active" if stage not in ("merged", "shipped") else "done"
+        return "todo"
+
+    pipeline = [
+        {"key": "plan", "label": "Plan", "status": pstate("plan"), "duration": sdur(plan_w), "who": "Tech Lead"},
+        {"key": "code", "label": "Code", "status": pstate("code"), "duration": sdur(code_w), "who": "Dev (OpenCode)",
+         "detail": f"{v['steps_done']}/{v['steps_total']} bước"},
+        {"key": "verify", "label": "Verify & review", "status": pstate("verify"), "duration": sdur(verify_w), "who": "Tech Lead",
+         "detail": v["verify"]},
+        {"key": "merge", "label": "Merge", "status": "done" if stage in ("merged", "shipped") else "todo", "duration": "", "who": "Tech Lead",
+         "detail": "đã ship" if stage == "shipped" else ("đã vào staging" if stage == "merged" else "")},
+    ]
+    working = {"plan": "techlead", "split": "techlead", "verify": "techlead", "code": "dev"}.get(stage, "")
+    if v["waiting_user"] or v["state"] in ("done", "shipped", "cancelled"):
+        working = ""
+    watcher_alive = os.path.exists(f"{AG}/watcher.pid")
+    agents = [
+        {"key": "manager", "name": "Manager", "role": "Điều phối: nhận việc, xếp hàng, báo Telegram (code, không AI)",
+         "engine": "daemon", "model": "", "status": "watching" if env.get("AUTO_MODE") == "true" else "paused"},
+        {"key": "techlead", "name": "Tech Lead", "role": "Lên plan, verify, review, merge",
+         "engine": last_tl.get("engine", "claude" if tl_rows else (env.get("PLAN_ENGINE", "claude"))),
+         "model": last_tl.get("model") or env.get("MODEL_TECHLEAD", ""), "detail": " · ".join(combos),
+         "status": "working" if working == "techlead" else ("idle" if tl_rows else "waiting"),
+         "calls": len(tl_rows), "turns": sum(int(r.get("turns") or 0) for r in tl_rows)},
+        {"key": "dev", "name": "Dev", "role": "Viết code từng bước, chạy test, commit",
+         "engine": "opencode", "model": ", ".join(models), "status": "working" if working == "dev" else ("idle" if n_runs else "waiting"),
+         "calls": n_runs, "watcher": watcher_alive},
+        {"key": "activity", "name": "Activity", "role": "Log gộp của phòng cho ticket này", "engine": "log", "model": "", "status": "log"},
+    ]
+    handoffs = []
+    for e in v["_events"]:
+        if e["kind"] == "check":
+            handoffs.append({"when": e["when"], "text": e["label"]})
+        elif e["mark"] == "▶":
+            handoffs.append({"when": e["when"], "text": f"{'Tech Lead' if e['who'] == 'techlead' else e['who']} bắt đầu: {e['label']}"
+                             + (f" ({e['engine']} {e['model']})" if e["model"] else "")})
+        elif e["mark"] == "✔":
+            handoffs.append({"when": e["when"], "text": f"xong: {e['label']}"})
+        else:
+            handoffs.append({"when": e["when"], "text": f"{e['mark']} {e['label']}"})
+    for line in ro.read_board():
+        m = re.match(rf"^- \[(\d{{4}}-\d\d-\d\d \d\d:\d\d)\] (.*)$", line)
+        if m and re.search(rf"\b{tid}\b", m.group(2)):
+            handoffs.append({"when": m.group(1) + ":00", "text": m.group(2), "board": True})
+    handoffs.sort(key=lambda h: h["when"])
+    stg = env.get("STAGING_BRANCH", "staging")
+    commits = [{"hash": h, "subject": s} for h, s in ro.task_commits(t["slug"], stg)]
+    if not commits:   # the task branch is deleted after the squash merge: the commits that touched the task file are what is left
+        files = glob.glob(f"{AG}/tasks/*{t['slug']}*.md")
+        if files:
+            rc, out = ro.git("log", "--format=%h\t%s", "-8", stg, "--", files[0])
+            commits = [{"hash": a.split("\t")[0], "subject": a.split("\t")[1]} for a in out.splitlines() if "\t" in a] if rc == 0 else []
+    return {
+        "ticket": public(v),
+        "goal": "\n".join(ro.section_lines(text, "Mục tiêu")),
+        "idea": "\n".join(ro.section_lines(text, "Ý tưởng")),
+        "steps": [{k: s[k] for k in ("n", "done", "level", "text", "replaced")} for s in v["_steps"]],
+        "tests": tests_of(text),
+        "verify_notes": [l for l in ro.section_lines(text, "Verify") if not l.startswith("VERIFY:")][:8],
+        "notes": [l.strip() for l in text.splitlines() if l.strip().startswith(("Lưu ý:", "Cảnh báo:"))][:8],
+        "pipeline": pipeline, "agents": agents, "handoffs": handoffs[-40:], "commits": commits[:30],
+        "usage": {"calls": len(usage), "cost_usd": round(cost, 4),
+                  "input": sum(int(r.get("input") or 0) for r in usage), "output": sum(int(r.get("output") or 0) for r in usage)},
+        "plan_engine": env.get("PLAN_ENGINE", "claude"), "plan_model": env.get("PLAN_MODEL", ""),
+    }
+
+
+# ---------- terminal text of one agent for one ticket ----------
+HDR_TL = re.compile(r"^━━ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ━━ (.*)$")
+HDR_TOOLS = re.compile(r"^━━ (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) · (.*)$")
+C = {"bold": "\x1b[1m", "dim": "\x1b[90m", "yel": "\x1b[1;33m", "cyan": "\x1b[1;36m", "grn": "\x1b[32m", "red": "\x1b[31m", "off": "\x1b[0m"}
+LOG_CAP = 400_000
+
+
+def blocks(text, rx):
+    out, cur = [], None
+    for line in text.splitlines():
+        m = rx.match(line)
+        if m:
+            cur = {"m": m, "lines": []}
+            out.append(cur)
+        elif cur is not None:
+            cur["lines"].append(line)
+    return out
+
+
+def log_techlead(tid):
+    tl = blocks(read(f"{AG}/logs/techlead.log"), HDR_TL)
+    tools = [b for b in blocks(read(f"{AG}/logs/tools.log"), HDR_TOOLS) if b["m"].group(2) == "techlead"]
+    out = []
+    for b in tl:
+        label = b["m"].group(2)
+        if not label.startswith(tid + " "):
+            continue
+        ts = epoch(b["m"].group(1))
+        tb = next((x for x in tools if abs(epoch(x["m"].group(1)) - ts) <= 180 and re.sub(r"\s*\(opencode\)$", "", x["m"].group(3)) == label), None)
+        eng = " (opencode)" if tb and "(opencode)" in tb["m"].group(3) else ""
+        out.append(f"{C['yel']}━━ {b['m'].group(1)} ━━ {label}{eng}{C['off']}")
+        if tb:
+            out += [f"{C['dim']}{l}{C['off']}" for l in tb["lines"] if l.strip()]
+            out.append("")
+        out += b["lines"]
+        out.append("")
+    return "\n".join(out)
+
+
+def log_manager(tid):
+    rx = re.compile(rf"\b{tid}\b")
+    return "\n".join(l for l in read(f"{AG}/logs/manager.log").splitlines() if rx.search(l))
+
+
+def log_activity(tid):
+    rx = re.compile(rf"\b{tid}\b")
+    return "\n".join(l for l in read(f"{AG}/logs/activity.log").splitlines() if rx.search(strip_ansi(l)))
+
+
+def log_dev(tid):
+    lines = ro.read_board()
+    t = next((x for x in ro.tasks(lines) if x["id"] == tid), None)
+    if not t:
+        return ""
+    now = datetime.now().timestamp()
+    _, code_w, _ = windows(ticket_events(tid), now, running=t["state"] == "in_progress")
+    if not code_w:
+        return f"{C['dim']}(Dev chưa nhận việc cho {tid}){C['off']}"
+    out, data = [], b""
+    for s, e, _ in code_w:
+        runs, data = dev_runs(s, e)
+        for r in runs:
+            chunk = data[r["start"]:r["end"]].decode("utf8", errors="replace").rstrip()
+            out.append(chunk)
+    if not out:
+        return f"{C['dim']}(Không còn log Dev trong run.log cho {tid}: đã bị dọn bằng /clearlog){C['off']}"
+    return "\n\n".join(out)
+
+
+def cmd_log(agent, tid, since_etag=""):
+    fn = {"manager": log_manager, "techlead": log_techlead, "dev": log_dev, "activity": log_activity}.get(agent)
+    if not fn:
+        return {"error": "agent không hợp lệ"}
+    files = {"manager": ["logs/manager.log"], "techlead": ["logs/techlead.log", "logs/tools.log"], "dev": ["run.log", "logs/manager.log"],
+             "activity": ["logs/activity.log"]}[agent]
+    etag = "-".join(f"{int(os.path.getmtime(f'{AG}/{f}') * 1000)}:{os.path.getsize(f'{AG}/{f}')}" for f in files if os.path.exists(f"{AG}/{f}"))
+    if since_etag and since_etag == etag:
+        return {"unchanged": True, "etag": etag}
+    text = fn(tid)
+    truncated = False
+    if len(text) > LOG_CAP:
+        text, truncated = text[-LOG_CAP:], True
+    if not text.strip():
+        text = f"{C['dim']}(chưa có log của {agent} cho {tid}){C['off']}"
+    return {"etag": etag, "text": text, "truncated": truncated}
+
+
+# ---------- config ----------
+# (key, label, group, kind, options/range, default, help). Kinds: bool, enum, int, text, model. Stored in .agents/room.env.
+CONFIG_SCHEMA = [
+    ("PLAN_APPROVAL", "Duyệt plan", "Chạy việc", "enum", ["auto", "ask"], "auto", "auto = tự duyệt, chỉ dừng khi rủi ro hoặc thiếu ngữ cảnh · ask = luôn chờ bạn duyệt bằng thẻ"),
+    ("AUTO_SPLIT", "Tách việc", "Chạy việc", "enum", ["lines", "claude", "smart"], "lines", "lines = mỗi dòng một task · smart = việc dài được Tech Lead tách thành các task có thứ tự · claude = Manager tách"),
+    ("SPLIT_MIN_CHARS", "Ngưỡng việc dài (ký tự)", "Chạy việc", "int", [100, 5000], "300", "Dòng /task từ ngần này ký tự được coi là việc dài khi AUTO_SPLIT=smart"),
+    ("MAX_FIX_CYCLES", "Số vòng sửa tối đa", "Chạy việc", "int", [1, 5], "2", "Verify fail thì sửa tối đa ngần này vòng trước khi báo kẹt"),
+    ("KEEP_SHIPPED", "Giữ task đã ship", "Chạy việc", "int", [0, 50], "5", "Số task đã ship giữ lại trên board sau /ship"),
+    ("COMMIT_LINKS", "Link commit trên Telegram", "Chạy việc", "bool", None, "true", "Daemon push nhánh task lên GitHub để báo cáo có link commit"),
+    ("CHAT_WITH_CLAUDE", "Claude trả lời tin thường", "Chạy việc", "bool", None, "false", "Bật thì tin không có lệnh được Claude trả lời (tốn quota)"),
+    ("PLAN_ENGINE", "Ai lên plan", "Model", "enum", ["claude", "opencode"], "claude", "opencode = OpenCode với PLAN_MODEL (đỡ quota Claude); verify, review, merge vẫn là Claude"),
+    ("PLAN_MODEL", "Model lên plan", "Model", "model", None, "", "Dạng provider/model, xem `opencode models`. Ví dụ openai/gpt-6.2-sol"),
+    ("MODEL_TECHLEAD", "Model Tech Lead (Claude)", "Model", "model", None, "", "haiku, sonnet, opus hoặc id đầy đủ; trống = mặc định của claude"),
+    ("MODEL_MANAGER", "Model Manager (Claude)", "Model", "model", None, "", "Chỉ dùng khi Manager phải gọi Claude (AUTO_SPLIT=claude, chat)"),
+    ("MAX_TURNS_TECHLEAD", "Số lượt tối đa của Tech Lead", "Giới hạn", "int", [10, 400], "150", "Chặn một lần chạy lạc đốt quota"),
+    ("MAX_TURNS_MANAGER", "Số lượt tối đa của Manager", "Giới hạn", "int", [1, 200], "20", ""),
+    ("MAX_TURNS_PLAN", "Số lượt tối đa của /plan", "Giới hạn", "int", [5, 200], "40", "Câu hỏi /plan chỉ đọc repo"),
+    ("KEEP_AWAKE", "Giữ máy thức", "Máy", "bool", None, "true", "Bọc manager và watcher bằng caffeinate (macOS). Áp dụng khi khởi động lại phòng"),
+    ("BATTERY_WARN", "Cảnh báo pin dưới (%)", "Máy", "int", [0, 100], "40", "Báo Telegram khi máy chạy bằng pin dưới ngưỡng này. 0 = tắt"),
+]
+READONLY_KEYS = ["PROJECT_NAME", "TELEGRAM_TOPIC_ID", "APP_PORT", "PLAYWRIGHT_BASE_URL", "STAGING_BRANCH", "MAIN_BRANCH", "AUTO_MODE"]
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
+
+
+def cmd_config():
+    env = ro.read_env()
+    items = []
+    for key, label, group, kind, opt, default, why in CONFIG_SCHEMA:
+        items.append({"key": key, "label": label, "group": group, "kind": kind, "options": opt, "default": default, "help": why,
+                      "value": env.get(key, default), "set": key in env})
+    return {"items": items, "readonly": [{"key": k, "value": env.get(k, "")} for k in READONLY_KEYS if k in env],
+            "kit_version": read(f"{AG}/kit-version").strip()}
+
+
+def cmd_config_set(key, value):
+    spec = next((c for c in CONFIG_SCHEMA if c[0] == key), None)
+    if not spec:
+        return {"ok": False, "error": f"{key} không sửa được từ dashboard"}
+    _, label, _, kind, opt, default, _ = spec
+    value = value.strip()
+    if kind == "bool":
+        words = {"true": "true", "on": "true", "false": "false", "off": "false"}
+        value = words.get(value.lower(), "")
+    elif kind == "enum":
+        value = value.lower() if value.lower() in opt else ""
+    elif kind == "int":
+        value = value if re.fullmatch(r"\d+", value) and opt[0] <= int(value) <= opt[1] else ""
+    elif kind == "model":
+        value = value if value == "" or MODEL_RE.fullmatch(value) else None
+        if value is None:
+            return {"ok": False, "error": f"giá trị không hợp lệ cho {label}"}
+    if value == "" and kind in ("bool", "enum", "int"):
+        return {"ok": False, "error": f"giá trị không hợp lệ cho {label}"}
+    before = ro.read_env().get(key, default)
+    ro.set_env(key, value)
+    lines = ro.read_board()
+    ro.log_line(lines, f"dashboard: {key} {before or '(trống)'} → {value or '(trống)'}.")
+    ro.write_board(lines)
+    return {"ok": True, "key": key, "before": before, "value": value}
+
+
+def cmd_config_sh():
+    return {"text": read(f"{AG}/config.sh"), "exists": os.path.exists(f"{AG}/config.sh")}
+
+
+def cmd_config_sh_write(new_text):
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf8") as f:
+        f.write(new_text)
+        tmp = f.name
+    try:
+        r = subprocess.run(["bash", "-n", tmp], capture_output=True, text=True)
+    finally:
+        os.unlink(tmp)
+    if r.returncode != 0 or r.stderr.strip():   # macOS bash 3.2 can print "unexpected EOF" and still exit 0
+        return {"ok": False, "error": "bash -n báo lỗi cú pháp: " + r.stderr.strip().replace(tmp, "config.sh")[:400]}
+    path = f"{AG}/config.sh"
+    backup = ""
+    if os.path.exists(path):
+        backup = f"{path}.bak-{datetime.now():%Y%m%d-%H%M%S}"
+        with open(backup, "w", encoding="utf8") as f:
+            f.write(read(path))
+    tmp2 = path + ".tmp"
+    with open(tmp2, "w", encoding="utf8") as f:
+        f.write(new_text)
+    os.replace(tmp2, path)
+    return {"ok": True, "backup": backup}
+
+
+# ---------- can the room be upgraded now ----------
+def cmd_readiness():
+    env = ro.read_env()
+    lines = ro.read_board()
+    reasons = []
+    if env.get("AUTO_MODE") == "true":
+        reasons.append("AUTO_MODE đang bật (gõ /stop trong Telegram, hoặc đợi phòng chốt batch)")
+    for f in glob.glob(f"{AG}/status/*.status"):
+        if read(f).split()[:1] in (["queued"], ["running"]):
+            reasons.append("OpenCode đang chạy " + os.path.basename(f).replace(".status", "")[:40])
+    for t in ro.tasks(lines):
+        if not t["done"] and t["state"] in ("planning", "plan_ready", "in_progress", "revise", "approved"):
+            reasons.append(f"{t['id']} đang ở trạng thái {t['state']}")
+    pid = read(f"{AG}/plan.pid").strip()
+    if pid.isdigit():
+        try:
+            os.kill(int(pid), 0)
+            reasons.append("đang trả lời một câu hỏi /plan")
+        except OSError:
+            pass
+    rc, out = ro.git("status", "--porcelain")
+    dirty = [l for l in out.splitlines() if l.strip()] if rc == 0 else []
+    if dirty:
+        reasons.append(f"cây git đang có {len(dirty)} thay đổi chưa commit")
+    waiting = [t["id"] for t in ro.tasks(lines) if not t["done"] and t["state"] in ("awaiting_plan", "needs_info")]
+    return {"ready": not reasons, "reasons": reasons, "waiting_for_you": waiting, "dirty": dirty[:6],
+            "kit_version": read(f"{AG}/kit-version").strip()}
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    c, a = argv[1], argv[2:]
+    if c == "board":
+        out = cmd_board()
+    elif c == "task":
+        out = cmd_task(a[0])
+    elif c == "log":
+        out = cmd_log(a[0], a[1], a[2] if len(a) > 2 else "")
+    elif c == "config":
+        out = cmd_config()
+    elif c == "config-set":
+        out = cmd_config_set(a[0], a[1] if len(a) > 1 else "")
+    elif c == "config-sh":
+        out = cmd_config_sh()
+    elif c == "config-sh-write":
+        out = cmd_config_sh_write(sys.stdin.read())
+    elif c == "readiness":
+        out = cmd_readiness()
+    else:
+        out = {"error": f"lệnh lạ: {c}"}
+    json.dump(out, sys.stdout, ensure_ascii=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

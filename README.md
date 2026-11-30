@@ -154,6 +154,7 @@ git add -A && git commit -m "chore: add claude-opencode-agentic-kit"
 | [Single-project mode](docs/single-project.md) | Two terminals (Claude + OpenCode): daily use, the task file, difficulty labels and models, browser verification, branches and ship, configuration, logs, troubleshooting |
 | [Multi-room mode](docs/multi-room.md) | Unattended rooms from Telegram: the flow and task states, first-time setup, bot identities, the `kit` command, `/newroom` |
 | [Telegram commands and approvals](docs/telegram-commands.md) | Every command, the plan approval card, auto approval, notes for the approver, the ship card, `/plan` mode |
+| [Dashboard](docs/dashboard.md) | `kit dashboard`: a local web page for tickets and progress, a terminal per agent, settings and upgrade, Claude's memory files, creating a project |
 | [Operating a room](docs/operations.md) | Watching a room, `room.env`, Claude quota, troubleshooting |
 | [Developing the kit](docs/development.md) | Repository layout, tests, `sync-knowledge.sh` |
 

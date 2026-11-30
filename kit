@@ -9,6 +9,7 @@
 #   kit remove <tên|đường dẫn>                 dừng phòng và gỡ khỏi bridge (giữ nguyên file)
 #   kit attach [tên]                           mở tmux của phòng (tên gõ một phần là đủ, vd "tea"; Ctrl+B rồi D để thoát mà không dừng phòng)
 #   kit logs [tên]                             xem trực tiếp activity.log của phòng (Ctrl+C để thoát, không dừng phòng)
+#   kit dashboard [start|stop|status|url|open|logs]   trang web quản lý mọi phòng (ticket, agent, config, upgrade, memory, tạo project), chỉ nghe ở 127.0.0.1
 #
 # Cờ chung:  --topic N  --port P  --name TÊN  --agents (nhờ Claude soạn nháp AGENTS.md)  --no-start  --yes
 # Cờ của upgrade: --no-bridge (không restart bridge)
@@ -59,7 +60,7 @@ parse_args() {
   done
 }
 
-usage() { sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 confirm() {   # câu hỏi
   (( YES )) && return 0
@@ -358,11 +359,12 @@ case "${1:-}" in
   new)       shift; cmd_new "$@" ;;
   add)       shift; cmd_add "$@" ;;
   upgrade)   shift; cmd_upgrade "$@" ;;
+  dashboard) shift; exec "$KIT_DIR/dashboard/dashboard.sh" "${1:-open}" ;;
   status)    shift; cmd_status "$@" ;;
   scan)      shift; cmd_scan "$@" ;;
   remove)    shift; cmd_remove "$@" ;;
   attach)    shift; cmd_attach "$@" ;;
   logs)      shift; cmd_logs "$@" ;;
   -h|--help|help|"") usage ;;
-  *) die "Lệnh lạ: $1. Dùng: new | add | upgrade | status | scan | remove | attach | logs (kit --help)" ;;
+  *) die "Lệnh lạ: $1. Dùng: new | add | upgrade | dashboard | status | scan | remove | attach | logs (kit --help)" ;;
 esac

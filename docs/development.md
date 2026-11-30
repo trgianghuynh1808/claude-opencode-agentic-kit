@@ -6,7 +6,7 @@
 
 ```
 claude-opencode-agentic-kit/
-├── kit                             # CLI: new | add | upgrade | status | scan | remove | attach | logs (see "The kit command")
+├── kit                             # CLI: new | add | upgrade | dashboard | status | scan | remove | attach | logs (see "The kit command")
 ├── install.sh                      # install/upgrade the kit in a project
 ├── scripts/
 │   ├── run-task.sh                 # run a task's steps + Verify
@@ -45,6 +45,7 @@ claude-opencode-agentic-kit/
 │   ├── test-preflight.py           # room-ops preflight: empty task / picture mentioned but not attached -> ask the user, no Claude call
 │   ├── test-check-plan-env.py      # the plan check blocks real .env edits, not plans that only mention .env
 │   ├── test-leftover-report.py     # leftover step report: only sections with content, notes never sent alone
+│   ├── test-dashboard-data.py · test-dashboard-server.mjs   # dashboard data layer, and the server (token/Host/CSRF, memory, config, create-project checks)
 │   ├── test-run-task-prompt.sh     # checks the OpenCode prompts carry the process-safety and selector rules
 │   ├── test-epic.py · test-epic-queue.sh · test-epic-daemon.sh   # long requests split into ordered tasks: board, dependency gating, context, daemon flow
 │   ├── test-run-task-hang.sh · test-battery-warn.sh               # silent-run watchdog, low-battery warning
