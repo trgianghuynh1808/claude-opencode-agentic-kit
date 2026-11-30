@@ -34,6 +34,8 @@ claude-opencode-agentic-kit/
 │   ├── test-config.sh              # /automode, /config, settings block on the board
 │   ├── test-inbox-images.sh        # /task and /revise with pictures through the inbox
 │   ├── test-attachments.py         # attach_images: only inbox/files, only images
+│   ├── test-tools-live.py          # tools.log follows a running call, start-time header, no duplicate lines, dashboard matching of old and new blocks
+│   ├── test-mentions.py            # @mentions and /ls: allowed roots, name search, size cap, never copied (hidden, secrets, symlinks, zip-slip), /task and /revise end to end
 │   ├── test-watcher-requeue.sh     # a cut-off .job.running is queued again when the watcher starts
 │   ├── test-inbox-readonly.sh      # /status and /usage answered during a Claude call, other commands stay queued
 │   ├── test-resume.sh              # /resume and /resume T03 (one blocked task, even while running)

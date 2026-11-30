@@ -81,6 +81,9 @@ PLAN_MODEL=""
 # Sau mỗi lần Tech Lead merge một task vào staging, đẩy staging lên GitHub để link commit của ticket (trên dashboard) mở được ngay.
 # "false" = commit chỉ ở staging local, link mở được sau /ship (lúc main được push)
 PUSH_STAGING="false"
+# @tên trong /task và /revise: các thư mục (cách nhau bằng :) được phép lấy file hoặc thư mục đính kèm, và dung lượng tối đa mỗi lệnh (MB)
+ATTACH_ROOTS="~/Downloads:~/Desktop"
+ATTACH_MAX_MB="200"
 # Giữ máy thức khi phòng chạy (macOS caffeinate). "false" = để máy tự ngủ.
 KEEP_AWAKE="true"
 # Báo Telegram khi máy dùng pin dưới ngưỡng % này (0 = tắt)

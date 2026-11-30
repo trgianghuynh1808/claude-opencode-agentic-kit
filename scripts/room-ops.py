@@ -25,6 +25,7 @@ Used by scripts/manager-loop.sh so the Manager only needs Claude for judgement c
   room-ops.py claude-result <role> <label> <model>   stdin: `claude -p --output-format stream-json --verbose` (or json); prints text, logs usage and tool calls
   room-ops.py opencode-result <role> <label> <model> stdin: `opencode run --format json`; same as claude-result (used when PLAN_ENGINE=opencode)
 """
+import fnmatch
 import glob
 import collections
 import json
@@ -35,6 +36,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import zipfile
 from datetime import datetime
 
 AG = ".agents"
@@ -73,6 +75,7 @@ HELP = ("Mình chỉ hiểu mấy lệnh này thôi nha 😅\n"
         "- `/approve` · `/revise <góp ý>` · `/reject` · duyệt, nhờ sửa hoặc hủy plan đang chờ\n"
         "- `/clear` · dọn board và trạng thái cũ (lưu bản sao board)\n"
         "- `/clearlog` · dọn log chạy (giữ vài trăm dòng cuối)\n"
+        "- `@tên` trong `/task` hoặc `/revise` · đính kèm file hoặc thư mục trong Downloads/Desktop (`@Succulents`, `@\"~/Downloads/tên có dấu cách\"`); `/ls` xem có gì\n"
         "- `/epic <việc dài>` · giao một việc dài nhiều ý, Tech Lead tách thành các task có thứ tự phụ thuộc\n"
         "- `/stop` · dừng lại\n"
         "- `/resume` · chạy tiếp · `/resume T03` thử lại đúng một task bị chặn\n"
@@ -140,6 +143,8 @@ CONFIG = [
     ("push_staging", "PUSH_STAGING", "Push Staging", "bool", "false", "bật = sau mỗi lần merge, đẩy nhánh staging lên GitHub để link commit của ticket mở được ngay (không thì chỉ có sau /ship)"),
     ("plan_engine", "PLAN_ENGINE", "Plan Engine", ("claude", "opencode"), "claude", "ai lên plan (và sửa plan): claude = Tech Lead Claude · opencode = OpenCode với `plan_model` (đỡ quota Claude; verify/review/merge vẫn là Claude)"),
     ("plan_model", "PLAN_MODEL", "Plan Model", "model", "", "model cho plan khi `plan_engine opencode`, dạng provider/model (xem `opencode models`), ví dụ openai/gpt-..."),
+    ("attach_roots", "ATTACH_ROOTS", "Attach Roots", "paths", "~/Downloads:~/Desktop", "các thư mục mà `@tên` và `/ls` được phép đọc, cách nhau bằng dấu `:` (không nhận thư mục nhà `~` hay `/`)"),
+    ("attach_max_mb", "ATTACH_MAX_MB", "Attach Max MB", (1, 2000), "200", "dung lượng tối đa (MB) của các thứ đính kèm bằng `@` trong một lệnh (1 đến 2000)"),
     ("fix_cycles", "MAX_FIX_CYCLES", "Max Fix Cycles", (1, 5), "2", "số vòng sửa tối đa trước khi báo kẹt (1 đến 5)"),
     ("keep_shipped", "KEEP_SHIPPED", "Keep Shipped", (0, 50), "5", "số task đã ship giữ lại trên board sau /ship (0 đến 50)"),
 ]
@@ -361,6 +366,9 @@ def cmd_config(args):
     elif kind == "model":
         val = "" if raw.lower() in ("default", "mặc định", "none", "-") else raw if re.fullmatch(r"[A-Za-z0-9._:/-]{1,80}", raw) else None
         hint = "`haiku`, `sonnet`, `opus`, một id model hoặc `default`"
+    elif kind == "paths":
+        val = valid_roots(raw)
+        hint = "các đường dẫn bắt đầu bằng `~` hoặc `/`, cách nhau bằng `:`, và không phải thư mục nhà hay `/`"
     elif isinstance(kind, tuple) and isinstance(kind[0], int):
         val = raw if raw.isdigit() and kind[0] <= int(raw) <= kind[1] else None
         hint = f"một số từ {kind[0]} đến {kind[1]}"
@@ -602,6 +610,306 @@ def task_attachments(tid):
     return sorted(glob.glob(f"{ATTACH_DIR}/{tid}/*"))
 
 
+# ---------- @mentions: point a /task or /revise at a file or folder on this machine (like @ in an IDE agent panel) ----------
+# Only folders listed in ATTACH_ROOTS (default ~/Downloads and ~/Desktop) can be named. The target is COPIED into
+# .agents/attachments/<Tnn>/ so every agent can read it (OpenCode refuses folders outside the project); nothing is ever sent back to Telegram.
+ATTACH_DEFAULT_ROOTS = "~/Downloads:~/Desktop"
+ATTACH_SKIP = (".*", "node_modules", "__pycache__", "Thumbs.db", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*")   # hidden files and secrets never travel
+ARCHIVE_EXTS = (".zip",)
+MENTION_RE = re.compile(r'(?<!\S)@(?:"([^"\n]+)"|\u201c([^\u201d\n]+)\u201d|\u2018([^\u2019\n]+)\u2019|\'([^\'\n]+)\'|(\S+))')
+FIND_SCAN_LIMIT = 6000
+
+
+def attach_skipped(name):
+    return any(fnmatch.fnmatch(name, g) for g in ATTACH_SKIP)
+
+
+def home_dir():
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def short_path(p):
+    h = home_dir()
+    return "~" + p[len(h):] if p == h or p.startswith(h + os.sep) else p
+
+
+def valid_roots(raw):
+    """ATTACH_ROOTS as it may be stored (`~/a:/b/c`), or None. Home, / and anything with .. are refused."""
+    parts = [x.strip() for x in str(raw).split(":") if x.strip()]
+    if not parts or not all(re.fullmatch(r"[~/][A-Za-z0-9 ._/~-]{0,120}", x) and ".." not in x.split("/") for x in parts):
+        return None
+    if any(os.path.realpath(os.path.expanduser(x)) in (home_dir(), os.sep) for x in parts):
+        return None
+    return ":".join(parts)
+
+
+def attach_roots(e):
+    """The real folders a mention may point into. Home and / are never accepted, whatever the config says."""
+    out = []
+    for raw in (e.get("ATTACH_ROOTS") or ATTACH_DEFAULT_ROOTS).split(":"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        r = os.path.realpath(os.path.expanduser(raw))
+        if os.path.isdir(r) and r not in (home_dir(), os.sep) and r not in out:
+            out.append(r)
+    return out
+
+
+def under_root(path, roots):
+    """The root that contains `path` (symlinks resolved), or None. Hidden or secret-looking parts below the root are refused too."""
+    rp = os.path.realpath(path)
+    for r in roots:
+        if rp == r or rp.startswith(r + os.sep):
+            rel = os.path.relpath(rp, r)
+            if rel != "." and any(attach_skipped(part) for part in rel.split(os.sep)):
+                return None
+            return r
+    return None
+
+
+def _norm(s):
+    return re.sub(r"[\W_]+", " ", s.casefold()).strip()
+
+
+def find_by_name(name, roots):
+    """Entries of the roots (and of their sub-folders) whose name matches `name`, best first: exact, same without extension, prefix, contains."""
+    want = _norm(name)
+    if len(want) < 2:
+        return []
+
+    def entries(d):
+        try:
+            with os.scandir(d) as it:
+                return [en for en in it if not attach_skipped(en.name) and not en.is_symlink()]
+        except OSError:
+            return []
+
+    hits, seen = [], 0
+    for root in roots:
+        for en in entries(root):
+            level = [(1, en)] + ([(2, sub) for sub in entries(en.path)] if en.is_dir(follow_symlinks=False) else [])
+            for depth, x in level:
+                seen += 1
+                if seen > FIND_SCAN_LIMIT:
+                    break
+                n, stem = _norm(x.name), _norm(os.path.splitext(x.name)[0])
+                rank = 0 if want == n else 1 if want == stem else 2 if n.startswith(want) else 3 if want in n else None
+                if rank is None:
+                    continue
+                try:
+                    mt = x.stat().st_mtime
+                except OSError:
+                    mt = 0
+                hits.append({"rank": rank, "depth": depth, "dir": x.is_dir(follow_symlinks=False), "mtime": mt, "path": x.path, "stem": stem})
+    hits.sort(key=lambda h: (h["rank"], h["depth"], not h["dir"], -h["mtime"]))
+    return hits
+
+
+def pick_best(hits):
+    """The hits that tie for first place. A .zip beside a folder of the same name is the same thing, so the folder wins."""
+    if not hits:
+        return []
+    top = [h for h in hits if h["rank"] == hits[0]["rank"]]
+    dir_stems = {h["stem"] for h in top if h["dir"]}
+    top = [h for h in top if h["dir"] or os.path.splitext(h["path"])[1].lower() not in ARCHIVE_EXTS or h["stem"] not in dir_stems]
+    d = min(h["depth"] for h in top)
+    return [h["path"] for h in top if h["depth"] == d]
+
+
+def resolve_mention(tok, roots):
+    """-> (status, paths): ok | missing | outside | ambiguous."""
+    if tok.startswith(("~", "/")):
+        cands = [os.path.realpath(os.path.expanduser(tok))]
+    elif "/" in tok:
+        cands = [os.path.realpath(os.path.join(r, tok)) for r in roots]
+    else:
+        found = pick_best(find_by_name(tok, roots))
+        return ("missing", []) if not found else ("ok", found) if len(found) == 1 else ("ambiguous", found)
+    existing = [c for c in cands if os.path.exists(c)]
+    if not existing:
+        return "missing", []
+    ok = [c for c in existing if under_root(c, roots)]
+    return ("ok", ok[:1]) if ok else ("outside", existing[:1])
+
+
+def tree_stats(src):
+    """(files, bytes) that would be copied from `src`."""
+    if os.path.isfile(src):
+        if src.lower().endswith(ARCHIVE_EXTS):
+            try:
+                with zipfile.ZipFile(src) as z:
+                    infos = [i for i in z.infolist() if not i.is_dir()]
+                    return len(infos), sum(i.file_size for i in infos)
+            except (zipfile.BadZipFile, OSError):
+                return 0, 0
+        return 1, os.path.getsize(src)
+    n = b = 0
+    for dp, dn, fn in os.walk(src, followlinks=False):
+        dn[:] = [d for d in dn if not attach_skipped(d) and not os.path.islink(os.path.join(dp, d))]
+        for f in fn:
+            fp = os.path.join(dp, f)
+            if attach_skipped(f) or os.path.islink(fp):
+                continue
+            try:
+                b += os.path.getsize(fp)
+                n += 1
+            except OSError:
+                pass
+    return n, b
+
+
+def apply_mentions(text):
+    """Replace every @mention in `text` by the plain name and return (text, sources, problem).
+    sources = [{path, files, bytes}]; problem = a ready-to-send reply when something cannot be attached (then nothing must be created)."""
+    ms = list(MENTION_RE.finditer(text))
+    if not ms:
+        return text, [], None
+    e = read_env()
+    roots = attach_roots(e)
+    shown = ", ".join(f"`{short_path(r)}`" for r in roots) or "(chưa có thư mục nào)"
+    if not roots:
+        return text, [], "Mình chưa có thư mục nào được phép đính kèm 🙅 Đặt bằng `/config attach_roots ~/Downloads:~/Desktop`."
+    try:
+        cap = max(1, int(e.get("ATTACH_MAX_MB") or "200")) * 1024 * 1024
+    except ValueError:
+        cap = 200 * 1024 * 1024
+    out, pos, sources = [], 0, []
+    for m in ms:
+        g = [x for x in m.groups() if x is not None][0]
+        tok = g.rstrip(".,;:!?)]}") if m.group(5) is not None else g
+        end = m.start(5) + len(tok) if m.group(5) is not None else m.end()
+        status, paths = resolve_mention(tok, roots)
+        if status == "missing":
+            return text, [], (f"Mình không tìm thấy `@{tok}` trong {shown} 🔍\nGõ `/ls` để xem có gì, hoặc `/ls <tên>` để tìm, "
+                              "rồi dùng đúng tên hoặc đường dẫn đầy đủ, ví dụ `@\"~/Downloads/tên thư mục\"`. Chưa có task nào được tạo.")
+        if status == "outside":
+            return text, [], (f"`@{tok}` nằm ngoài các thư mục được phép ({shown}) 🙅 Mình chỉ đính kèm từ đó thôi. "
+                              "Đổi bằng `/config attach_roots`, hoặc copy nó vào một trong các thư mục trên.")
+        if status == "ambiguous":
+            opts = "\n".join(f"- `{short_path(x)}`" for x in paths[:6])
+            return text, [], (f"`@{tok}` khớp nhiều chỗ, bạn chọn giúp mình nhé 🤔\n{opts}\nGửi lại với đường dẫn đầy đủ, ví dụ `@\"{short_path(paths[0])}\"`. Chưa có task nào được tạo.")
+        src = paths[0]
+        if not any(x["path"] == src for x in sources):
+            n, b = tree_stats(src)
+            sources.append({"path": src, "files": n, "bytes": b})
+        out += [text[pos:m.start()], f"`{os.path.basename(src)}`"]
+        pos = end
+    out.append(text[pos:])
+    total = sum(x["bytes"] for x in sources)
+    if total > cap:
+        return text, [], (f"Đính kèm nặng {human_size(total)}, vượt giới hạn {human_size(cap)} 📦 Chọn thư mục nhỏ hơn, hoặc nâng giới hạn bằng "
+                          "`/config attach_max_mb <số MB>`. Chưa có task nào được tạo.")
+    return "".join(out), sources, None
+
+
+def extract_zip(src, dst):
+    base = os.path.realpath(dst)
+    os.makedirs(dst, exist_ok=True)
+    with zipfile.ZipFile(src) as z:
+        for i in z.infolist():
+            if i.is_dir() or any(attach_skipped(part) for part in i.filename.split("/") if part) or i.filename.startswith(("/", "..")):
+                continue
+            target = os.path.realpath(os.path.join(dst, i.filename))
+            if not target.startswith(base + os.sep):   # zip-slip
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(i) as r, open(target, "wb") as w:
+                shutil.copyfileobj(r, w)
+
+
+def copy_attachment(src, tid):
+    """Copy one mentioned file/folder into attachments/<tid>/ (a .zip is unpacked). Returns the new path, or "" when it is already there."""
+    d = f"{ATTACH_DIR}/{tid}"
+    os.makedirs(d, exist_ok=True)
+    base = os.path.basename(src.rstrip(os.sep))
+    if os.path.isfile(src) and src.lower().endswith(ARCHIVE_EXTS):
+        dst = os.path.join(d, os.path.splitext(base)[0])
+        if not os.path.exists(dst):
+            extract_zip(src, dst)
+            return dst
+        return ""
+    dst = os.path.join(d, base)
+    if os.path.exists(dst):
+        return ""
+    if os.path.isdir(src):
+        shutil.copytree(src, dst, symlinks=False,
+                        ignore=lambda dp, names: [n for n in names if attach_skipped(n) or os.path.islink(os.path.join(dp, n))])
+    else:
+        shutil.copyfile(src, dst)
+    return dst
+
+
+def attach_sources(tid, sources):
+    """Copy every source for `tid`. Returns (copied, errors)."""
+    ok, bad = [], []
+    for s in sources:
+        try:
+            copy_attachment(s["path"], tid)
+            ok.append(s)
+        except (OSError, zipfile.BadZipFile) as ex:
+            bad.append(f"{os.path.basename(s['path'])}: {ex}")
+    return ok, bad
+
+
+def attach_summary(sources):
+    return "; ".join(f"`{os.path.basename(s['path'])}` ({s['files']} file, {human_size(s['bytes'])})" for s in sources)
+
+
+def cmd_ls(args):
+    """/ls [folder or name]: what a mention can point at. Read only; listing never leaves the allowed roots."""
+    e = read_env()
+    roots = attach_roots(e)
+    if not roots:
+        return "Mình chưa có thư mục nào được phép đính kèm 🙅 Đặt bằng `/config attach_roots ~/Downloads:~/Desktop`."
+    arg = args.strip().strip("\"'")
+    if not arg:
+        rows = []
+        for r in roots:
+            try:
+                with os.scandir(r) as it:
+                    n = sum(1 for en in it if not attach_skipped(en.name))
+            except OSError:
+                n = 0
+            rows.append(f"- `{short_path(r)}` · {n} mục")
+        return ("📂 **Thư mục mình được phép đính kèm**\n" + "\n".join(rows) +
+                "\n\nXem bên trong: `/ls ~/Downloads` · tìm theo tên: `/ls succulent`. Dùng trong việc bằng `@tên` hoặc `@\"~/Downloads/tên có dấu cách\"`.")
+    if arg.startswith(("~", "/")) or "/" in arg:
+        p = os.path.realpath(os.path.expanduser(arg)) if arg.startswith(("~", "/")) else next(
+            (os.path.realpath(os.path.join(r, arg)) for r in roots if os.path.exists(os.path.join(r, arg))), "")
+        if not p or not os.path.isdir(p):
+            return f"Mình không thấy thư mục `{arg}` 🔍 Gõ `/ls` để xem các thư mục được phép."
+        if not under_root(p, roots):
+            return f"`{arg}` nằm ngoài các thư mục được phép 🙅 Gõ `/ls` để xem danh sách."
+        items = []
+        with os.scandir(p) as it:
+            for en in it:
+                if attach_skipped(en.name) or en.is_symlink():
+                    continue
+                try:
+                    mt = en.stat().st_mtime
+                except OSError:
+                    mt = 0
+                items.append((not en.is_dir(follow_symlinks=False), -mt, en))
+        items.sort(key=lambda x: x[:2])
+        rows = []
+        for isfile, _, en in items[:25]:
+            if isfile:
+                try:
+                    rows.append(f"- `{en.name}` · {human_size(en.stat().st_size)}")
+                except OSError:
+                    rows.append(f"- `{en.name}`")
+            else:
+                rows.append(f"- 📁 `{en.name}/`")
+        more = f"\n… và {len(items) - 25} mục nữa" if len(items) > 25 else ""
+        return f"📂 **{short_path(p)}** (mới nhất trước)\n" + ("\n".join(rows) or "(trống)") + more + "\n\nDùng bằng `@tên` trong `/task` hoặc `/revise`."
+    hits = find_by_name(arg, roots)
+    if not hits:
+        return f"Không có gì khớp `{arg}` trong " + ", ".join(f"`{short_path(r)}`" for r in roots) + " 🔍"
+    rows = [f"- {'📁' if h['dir'] else '📄'} `{short_path(h['path'])}`" for h in hits[:12]]
+    return "🔎 **Khớp** `" + arg + "`\n" + "\n".join(rows) + (f"\n… và {len(hits) - 12} nữa" if len(hits) > 12 else "") + "\n\nDùng `@tên` (đủ rõ) hoặc `@\"đường dẫn\"` trong `/task`."
+
+
 EPIC_DIR = f"{AG}/epics"
 SPLIT_MAX = 8
 
@@ -630,6 +938,9 @@ def cmd_epic(args, images=None):
 
 
 def cmd_auto(args, images=None, force_split=False):
+    args, sources, problem = apply_mentions(args)
+    if problem:
+        return problem
     if force_split:
         items = [clean_item(re.sub(r"\s*\n\s*", " ; ", args.strip()))]
         raw_items = {0: args.strip()}
@@ -670,14 +981,19 @@ def cmd_auto(args, images=None, force_split=False):
     set_auto(lines, True, "RUNNING")
     log_line(lines, f"/task: thêm {len(new)} task.")
     write_board(lines)
-    n_pics = 0
+    n_pics, attached, att_bad = 0, [], []
+    first = next_task_number(lines) - len(new)
     if images:   # the pictures belong to every task of this message
-        first = next_task_number(lines) - len(new)
         for k in range(len(new)):
             n_pics = len(attach_images(f"T{first + k:02d}", images))
+    if sources:   # so do the files and folders named with @
+        for k in range(len(new)):
+            attached, att_bad = attach_sources(f"T{first + k:02d}", sources)
     return ("Nhận rồi nha! 🚀 Mình ghi **" + str(len(new)) + " việc** vào board"
             + (f", kèm **{n_pics} ảnh** để Tech Lead xem khi lên plan 📎" if n_pics else "") + ":\n\n"
             + "\n".join(f"{i + 1}. {short(t, 110)}" for i, t in enumerate(items))
+            + (f"\n\n📎 **Đính kèm:** {attach_summary(attached)}. Mình đã copy vào `.agents/attachments/{'` và `'.join(f'T{first + k:02d}' for k in range(len(new)))}/` để Tech Lead và Dev đọc." if attached else "")
+            + (f"\n⚠️ Không copy được: {'; '.join(att_bad)}" if att_bad else "")
             + (f"\n\n✂️ **{', '.join(splitting)}** dài nhiều ý nên Tech Lead sẽ tách thành các task nhỏ có thứ tự trước, rồi mới làm từng task." if splitting else "")
             + "\n\nTech Lead sẽ lên plan ngay đây ✨ "
             + ("Plan ổn thì mình giao OpenCode luôn." if auto else "Plan nào xong mình cũng gửi thẻ để bạn duyệt."))
@@ -1257,13 +1573,22 @@ def cmd_plan_revise(arg, images=None):
         return NO_PLAN_WAITING
     if not feedback:
         return f"Bạn muốn sửa gì ở plan **{t['id']}**? Gõ `/revise <góp ý>` nhé ✏️"
+    feedback, sources, problem = apply_mentions(feedback)
+    if problem:
+        return problem
     d = f"{AG}/plan-feedback"
     os.makedirs(d, exist_ok=True)
     pics = attach_images(t["id"], images, tag=f"rev-{datetime.now():%H%M%S}")
+    attached, att_bad = attach_sources(t["id"], sources) if sources else ([], [])
     with open(f"{d}/{t['slug']}.md", "a", encoding="utf8") as f:
         f.write(f"## Góp ý lúc {datetime.now():%Y-%m-%d %H:%M}\n{feedback}\n\n")
         if pics:
             f.write("Ảnh đính kèm (mở bằng Read): " + ", ".join(pics) + "\n\n")
+        if attached:
+            f.write(f"Tệp/thư mục đính kèm, đã copy vào `.agents/attachments/{t['id']}/` (đọc ở đó, đừng tìm ở nơi gốc): "
+                    + ", ".join(f"`{os.path.basename(x['path'])}`" for x in attached) + "\n\n")
+    attach_note = (f"\n📎 Đính kèm: {attach_summary(attached)} (đã copy vào `.agents/attachments/{t['id']}/`)" if attached else "") + \
+                  (f"\n⚠️ Không copy được: {'; '.join(att_bad)}" if att_bad else "")
     lines = read_board()
     needs_info = t["state"] == "needs_info"
     set_state(lines, t["id"], "pending" if needs_info else "revise")   # no plan exists yet when context was missing
@@ -1274,7 +1599,7 @@ def cmd_plan_revise(arg, images=None):
     if needs_info:
         for f in glob.glob(f"{AG}/notices/skip-{t['id']}-*"):
             os.remove(f)
-        return f"Cảm ơn bạn, mình nhờ Tech Lead lên plan **{t['id']}** lại với thông tin này nha 🙏"
+        return f"Cảm ơn bạn, mình nhờ Tech Lead lên plan **{t['id']}** lại với thông tin này nha 🙏" + attach_note
     try:   # the card must be sent again for the revised plan
         pf = f"{PROGRESS_DIR}/{t['slug']}.json"
         with open(pf, encoding="utf8") as f:
@@ -1284,7 +1609,7 @@ def cmd_plan_revise(arg, images=None):
             json.dump(st, f, ensure_ascii=False)
     except (OSError, ValueError):
         pass
-    return f"Mình nhờ Tech Lead sửa plan **{t['id']}** theo góp ý của bạn nha ✏️\nXong mình sẽ gửi lại thẻ để bạn duyệt."
+    return f"Mình nhờ Tech Lead sửa plan **{t['id']}** theo góp ý của bạn nha ✏️\nXong mình sẽ gửi lại thẻ để bạn duyệt." + attach_note
 
 
 def cmd_review_note(task_id, reasons):
@@ -2120,6 +2445,89 @@ def parse_claude_output(raw):
     return result, tools
 
 
+def tools_header(role, label, engine):
+    """Header of one call in tools.log. The time is when the call STARTED (CALL_T0 from the daemon), the same instant as techlead.log's
+    header, so a long call (verify takes 20+ min) still matches its terminal block on the dashboard."""
+    t0 = os.environ.get("CALL_T0") or f"{datetime.now():%F %T}"
+    return f"━━ {t0} {role} · {label}" + (" (opencode)" if engine == "opencode" else "")
+
+
+def stream_tool_calls(text):
+    """Tool calls in NDJSON events of either engine: [(engine, name, target)]."""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "assistant":
+            for c in (ev.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    out.append(("claude", c.get("name", "?"), _tool_target(c.get("name"), c.get("input"))))
+        elif ev.get("type") == "tool_use":
+            part = ev.get("part") or {}
+            inp = (part.get("state") or {}).get("input") or {}
+            name = str(part.get("tool", "?")).capitalize()
+            out.append(("opencode", name, _tool_target(name, {**inp, "file_path": inp.get("filePath") or inp.get("file_path")})))
+    return out
+
+
+def cmd_tools_live(role, label, stream, state_path, flush=""):
+    """While a call runs (the daemon calls this every ~3 s), append the tool calls seen so far in `stream` to tools.log, so the ticket terminal
+    shows what the agent is doing now instead of one block after the call. `state_path` keeps the read offset and the call count.
+    The result parsers skip tools.log when this state file exists (they would write the same lines again)."""
+    try:
+        st = json.load(open(state_path, encoding="utf8"))
+    except (OSError, ValueError):
+        st = {"off": 0, "n": 0, "header": False}
+    try:
+        with open(stream, "rb") as f:
+            f.seek(st["off"])
+            data = f.read()
+    except OSError:
+        return 0
+    if not flush:
+        cut = data.rfind(b"\n")
+        if cut < 0:
+            return 0
+        data = data[:cut + 1]
+    st["off"] += len(data)
+    calls = stream_tool_calls(data.decode("utf8", "replace"))
+    if calls:
+        with open(os.path.join(os.path.dirname(USAGE_LOG), TOOLS_LOG_NAME), "a", encoding="utf8") as f:
+            if not st["header"]:
+                f.write(tools_header(role, label, calls[0][0]) + "\n")
+                st["header"] = True
+            for _, name, tgt in calls:
+                st["n"] += 1
+                st["last"] = f"{name} {tgt}".strip()[:110]
+                f.write(f"{st['n']:3}. {name:<6} {tgt}\n")
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    json.dump(st, open(state_path, "w", encoding="utf8"))
+    return 0
+
+
+def cmd_call_status(state_path):
+    """One line for manager.log while a long call runs: how many tool calls so far and the latest one. Prints nothing when there is none yet."""
+    try:
+        st = json.load(open(state_path, encoding="utf8"))
+    except (OSError, ValueError):
+        return 0
+    if st.get("n"):
+        print(f"{st['n']} tool call, gần nhất: {st.get('last', '')}")
+    return 0
+
+
+def tools_already_live():
+    sp = os.environ.get("TOOLS_STATE")
+    return bool(sp) and os.path.exists(sp)
+
+
 def cmd_claude_result(role, label, model):
     raw = sys.stdin.read()
     d, tools = parse_claude_output(raw)
@@ -2137,9 +2545,9 @@ def cmd_claude_result(role, label, model):
             "cache_create": u.get("cache_creation_input_tokens", 0), "ok": ok, "subtype": d.get("subtype"),
             "tools": dict(collections.Counter(n for n, _ in tools))},
             ensure_ascii=False) + "\n")
-    if tools:   # one line per tool call: which files the model read, searched or ran, per call
+    if tools and not tools_already_live():   # one line per tool call: which files the model read, searched or ran, per call
         with open(os.path.join(os.path.dirname(USAGE_LOG), TOOLS_LOG_NAME), "a", encoding="utf8") as f:
-            f.write(f"━━ {datetime.now():%F %T} {role} · {label}\n")
+            f.write(tools_header(role, label, "claude") + "\n")
             for i, (n, tgt) in enumerate(tools, 1):
                 f.write(f"{i:3}. {n:<6} {tgt}\n")
     text = (d.get("result") or "").strip()
@@ -2197,9 +2605,9 @@ def cmd_opencode_result(role, label, model):
             "engine": "opencode", "turns": use["turns"], "cost_usd": use["cost"], "input": use["input"], "output": use["output"],
             "cache_read": use["cache_read"], "cache_create": use["cache_create"], "ok": ok, "subtype": "success" if ok else "error",
             "tools": dict(collections.Counter(n for n, _ in tools))}, ensure_ascii=False) + "\n")
-    if tools:
+    if tools and not tools_already_live():
         with open(os.path.join(os.path.dirname(USAGE_LOG), TOOLS_LOG_NAME), "a", encoding="utf8") as f:
-            f.write(f"━━ {datetime.now():%F %T} {role} · {label} (opencode)\n")
+            f.write(tools_header(role, label, "opencode") + "\n")
             for i, (n, tgt) in enumerate(tools, 1):
                 f.write(f"{i:3}. {n:<6} {tgt}\n")
     if not ok:
@@ -2210,7 +2618,7 @@ def cmd_opencode_result(role, label, model):
 
 
 READ_ONLY = False   # set while answering during a Claude call: must not write the board the Tech Lead is editing
-READ_ONLY_CMDS = ("/status", "/usage")
+READ_ONLY_CMDS = ("/status", "/usage", "/ls")
 
 
 def cmd_inbox_ro():
@@ -2282,6 +2690,8 @@ def cmd_inbox(path):
         reply = cmd_auto(args, d.get("images"))
     elif cmd == "/epic":
         reply = cmd_epic(args, d.get("images"))
+    elif cmd == "/ls":
+        reply = cmd_ls(args)
     elif cmd is None:
         if e.get("CHAT_WITH_CLAUDE") == "true":
             return 3
@@ -2328,6 +2738,10 @@ def main(argv):
             rows.append(f"{m.group(2)}. {short(m.group(4), 100)}" if m else short(line, 100))
         emit(a[0], a[1] + ("\n\n" + "\n".join(rows) if rows else ""))
         return 0
+    if c == "call-status":
+        return cmd_call_status(*a)
+    if c == "tools-live":
+        return cmd_tools_live(*a)
     if c == "claude-result":
         return cmd_claude_result(*a)
     if c == "opencode-result":

@@ -506,12 +506,16 @@ def log_techlead(tid):
     tl = blocks(read(f"{AG}/logs/techlead.log"), HDR_TL)
     tools = [b for b in blocks(read(f"{AG}/logs/tools.log"), HDR_TOOLS) if b["m"].group(2) == "techlead"]
     out = []
-    for b in tl:
+    starts = [epoch(b["m"].group(1)) for b in tl]
+    for k, b in enumerate(tl):
         label = b["m"].group(2)
         if not label.startswith(tid + " "):
             continue
         ts = epoch(b["m"].group(1))
-        tb = next((x for x in tools if abs(epoch(x["m"].group(1)) - ts) <= 180 and re.sub(r"\s*\(opencode\)$", "", x["m"].group(3)) == label), None)
+        # Calls run one after another, so a call's tools block carries its start time (new logs) or its end time (older ones):
+        # either way it falls between this call's start and the next call's start. A long verify no longer loses its tool lines.
+        hi = starts[k + 1] + 5 if k + 1 < len(starts) else float("inf")
+        tb = next((x for x in reversed(tools) if ts - 5 <= epoch(x["m"].group(1)) <= hi and re.sub(r"\s*\(opencode\)$", "", x["m"].group(3)) == label), None)
         eng = " (opencode)" if tb and "(opencode)" in tb["m"].group(3) else ""
         out.append(f"{C['yel']}━━ {b['m'].group(1)} ━━ {label}{eng}{C['off']}")
         if tb:
@@ -571,7 +575,7 @@ def cmd_log(agent, tid, since_etag=""):
 
 
 # ---------- config ----------
-# (key, label, group, kind, options/range, default, help). Kinds: bool, enum, int, text, model. Stored in .agents/room.env.
+# (key, label, group, kind, options/range, default, help). Kinds: bool, enum, int, text, model, paths. Stored in .agents/room.env.
 CONFIG_SCHEMA = [
     ("PLAN_APPROVAL", "Duyệt plan", "Chạy việc", "enum", ["auto", "ask"], "auto", "auto = tự duyệt, chỉ dừng khi rủi ro hoặc thiếu ngữ cảnh · ask = luôn chờ bạn duyệt bằng thẻ"),
     ("AUTO_SPLIT", "Tách việc", "Chạy việc", "enum", ["lines", "claude", "smart"], "lines", "lines = mỗi dòng một task · smart = việc dài được Tech Lead tách thành các task có thứ tự · claude = Manager tách"),
@@ -583,6 +587,8 @@ CONFIG_SCHEMA = [
     ("MAX_TURNS_TECHLEAD", "Số lượt tối đa của Tech Lead", "Giới hạn", "int", [10, 400], "150", "Chặn một lần chạy lạc đốt quota"),
     ("MAX_TURNS_MANAGER", "Số lượt tối đa của Manager", "Giới hạn", "int", [1, 200], "20", ""),
     ("MAX_TURNS_PLAN", "Số lượt tối đa của /plan", "Giới hạn", "int", [5, 200], "40", "Câu hỏi /plan chỉ đọc repo"),
+    ("ATTACH_ROOTS", "Thư mục cho @đính kèm", "Chạy việc", "paths", None, "~/Downloads:~/Desktop", "Trong /task và /revise, @tên chỉ lấy được file hoặc thư mục nằm trong các thư mục này (cách nhau bằng dấu :). Không nhận thư mục nhà hay /"),
+    ("ATTACH_MAX_MB", "Dung lượng đính kèm tối đa (MB)", "Chạy việc", "int", [1, 2000], "200", "Tổng dung lượng các thứ đính kèm bằng @ trong một lệnh"),
     ("PUSH_STAGING", "Đẩy staging lên GitHub sau mỗi lần merge", "Chạy việc", "bool", None, "false", "Bật thì link commit của ticket mở được ngay trên GitHub; tắt thì chỉ mở được sau /ship"),
     ("KEEP_AWAKE", "Giữ máy thức", "Máy", "bool", None, "true", "Bọc manager và watcher bằng caffeinate (macOS). Áp dụng khi khởi động lại phòng"),
     ("BATTERY_WARN", "Cảnh báo pin dưới (%)", "Máy", "int", [0, 100], "40", "Báo Telegram khi máy chạy bằng pin dưới ngưỡng này. 0 = tắt"),
@@ -637,6 +643,9 @@ def normalize(spec, value):
         return (bool(re.fullmatch(r"\d+", value)) and opt[0] <= int(value) <= opt[1]), value
     if kind == "model":
         return (value == "" or bool(MODEL_RE.fullmatch(value))), value
+    if kind == "paths":
+        v = ro.valid_roots(value)
+        return (v is not None), v
     if kind == "date":
         try:
             if value:

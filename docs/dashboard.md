@@ -60,7 +60,7 @@ Where each terminal comes from (nothing new is written by the rooms):
 
 | Agent | Source |
 |---|---|
-| Tech Lead | its calls in `logs/techlead.log` with the tool lines from `logs/tools.log` |
+| Tech Lead | its calls in `logs/techlead.log` with the tool lines from `logs/tools.log`. The daemon appends a tool line **as the call runs** (it follows the call's event stream every ~3 s), so a 20-minute verify shows each command it runs, not one block at the end; every ~3 minutes `manager.log` gets a `⏳` line (minutes so far, tool calls so far, the latest one) so a long call is never silent; a call's block carries its start time, and the dashboard also matches older logs, where the time was the end of the call |
 | Dev | the OpenCode runs in `run.log` that fall inside the ticket's code window |
 | Manager | lines of `logs/manager.log` that mention the ticket |
 | Activity | lines of `logs/activity.log` that mention the ticket |
