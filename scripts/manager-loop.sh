@@ -152,6 +152,7 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
     ( n=0; while true; do
         python3 "$OPS" inbox-ro >/dev/null 2>&1
         (( n % 2 == 0 )) && [[ -n "${CUR_SLUG:-}" ]] && python3 "$OPS" progress "$CUR_SLUG" >/dev/null 2>&1
+        (( n % 20 == 0 )) && battery_tick
         n=$((n + 1)); sleep 3
       done ) &
     PROGRESS_PID=$!
@@ -323,6 +324,10 @@ plan_run() { # file câu hỏi (chạy trong subshell nền)
   log "✔ /plan: đã gửi câu trả lời ($(basename "$base").answer.md)"
 }
 
+battery_tick() {   # pin thấp khi không cắm sạc → báo Telegram (script tự giới hạn một tin mỗi 30 phút)
+  [[ -f scripts/battery-warn.sh ]] && { bash scripts/battery-warn.sh >/dev/null 2>&1 || true; }
+}
+
 handle_inbox() {
   local files=() claude_files=() f rc summary listing=""
   while IFS= read -r f; do files+=("$f"); done < <(ls -1 "$INBOX"/*.json 2>/dev/null | sort)
@@ -447,6 +452,8 @@ tick_auto() {
 
 room_env
 log "🤖 Manager daemon bắt đầu — $ROOM_DIR (poll ${POLL}s)"
+bat_n=0
 while true; do
+  (( bat_n++ % 20 == 0 )) && battery_tick   # khoảng mỗi phút khi rảnh
   handle_inbox || tick_auto || sleep "$POLL"
 done

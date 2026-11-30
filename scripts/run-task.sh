@@ -65,6 +65,10 @@ TASK="${1:?Usage: scripts/run-task.sh .agents/tasks/<file>.md}"
 MAX_RUNS="${MAX_RUNS:-20}"
 VERBOSE="${VERBOSE:-0}"
 BATCH_MAX="${BATCH_MAX:-4}"          # tối đa số bước gom vào một lần chạy
+# Chó canh: OpenCode không in thêm dòng nào quá IDLE_TIMEOUT giây thì dừng lượt đó rồi chạy lại cùng model (không leo thang, đây không phải bước khó),
+# tối đa MAX_HANG_RETRIES lần mỗi file task. 0 = tắt. Máy vừa ngủ/thức dậy thì đồng hồ được tính lại. Không áp dụng khi VERBOSE=1.
+IDLE_TIMEOUT="${IDLE_TIMEOUT:-1800}"
+MAX_HANG_RETRIES="${MAX_HANG_RETRIES:-2}"
 REUSE_SESSION="${REUSE_SESSION:-1}"  # 1 = nối tiếp phiên OpenCode giữa các lần chạy (giữ context)
 ACTIONS="${ACTIONS:-1}"              # 1 = hiện các hành động (sửa file, chạy lệnh) khi agent làm
 # Dòng nào trong output của OpenCode được coi là "hành động" để hiện lên màn hình
@@ -159,6 +163,13 @@ print_new_commits() {
   SEEN="$head"
 }
 
+file_mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
+kill_tree() {   # dừng một tiến trình và mọi con cháu của nó (OpenCode chạy npm, playwright, ...)
+  local p="$1" c
+  for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done
+  kill "$p" 2>/dev/null || true
+}
+
 # Chạy OpenCode: tóm tắt + spinner (mặc định) hoặc hiện hết (VERBOSE=1)
 run_agent() {
   local model="$1" prompt="$2" title="$3" cont="${4:-0}"
@@ -173,7 +184,8 @@ run_agent() {
   fi
 
   SEEN=$(git rev-parse HEAD 2>/dev/null || echo none)
-  local start=$SECONDS i=0 pid
+  local start=$SECONDS i=0 pid now last_check idle_base mt
+  HUNG=0
 
   if [[ "$ACTIONS" == "1" ]]; then
     ( opencode "${args[@]}" "$prompt" 2>&1 | stamp_tee | action_feed ) &
@@ -181,6 +193,7 @@ run_agent() {
     ( opencode "${args[@]}" "$prompt" 2>&1 | stamp_tee > /dev/null ) &
   fi
   pid=$!
+  last_check=$(date +%s); idle_base=$last_check
 
   while kill -0 "$pid" 2>/dev/null; do
     print_new_commits
@@ -188,12 +201,31 @@ run_agent() {
     printf "\r  ${CYAN}%s${RESET} %s ${DIM}đang chạy…${RESET}\033[K" \
       "${SPIN[$((i % 10))]}" "$(fmt_time $((SECONDS - start)))"
     i=$((i + 1))
+    if (( i % 20 == 0 )); then   # khoảng mỗi 10 giây
+      now=$(date +%s)
+      if (( now - last_check > 60 )); then
+        idle_base=$now           # vòng lặp bị đứng >1 phút = máy vừa ngủ: tính lại, đừng dừng nhầm
+      else
+        mt=$(file_mtime "$LOG"); (( mt > idle_base )) && idle_base=$mt
+        if (( IDLE_TIMEOUT > 0 && now - idle_base >= IDLE_TIMEOUT )); then
+          HUNG=1; kill_tree "$pid"; break
+        fi
+      fi
+      last_check=$now
+      # mỗi ~1 phút: nếu máy đang dùng pin thấp thì báo Telegram (tự giới hạn một tin mỗi 30 phút)
+      (( i % 120 == 0 )) && [[ -f scripts/battery-warn.sh ]] && { bash scripts/battery-warn.sh >/dev/null 2>&1 || true; }
+    fi
     sleep 0.5
   done
-  wait "$pid" || true
+  wait "$pid" 2>/dev/null || true
   print_new_commits
   printf "\r\033[K"
   LAST_DURATION=$((SECONDS - start))
+  if [[ "$HUNG" == 1 ]]; then
+    warn "  ⏱  Không có output suốt $(fmt_time "$IDLE_TIMEOUT"), đã dừng lượt này (máy ngủ hoặc kết nối bị treo?)"
+    echo "=== $(date '+%F %T') · dừng: không có output $(fmt_time "$IDLE_TIMEOUT") ===" >> "$LOG"
+    say_dev "⏱ OpenCode im lặng hơn $((IDLE_TIMEOUT / 60)) phút ở **$title** (máy ngủ hoặc kết nối treo?), mình dừng lượt này và chạy lại nha."
+  fi
 }
 
 # ---------- Verify ----------
@@ -351,6 +383,8 @@ model_for() {
 runs=0
 failed_step=""     # bước vừa chạy mà chưa xong → lần sau leo thang
 failed_level=0
+hung_count=0
+HUNG=0
 failed_model=""
 
 while (( runs < MAX_RUNS )); do
@@ -478,6 +512,14 @@ $NOTES_RULES"
     fi
   done
   info "  ⏱  $(fmt_time "${LAST_DURATION:-0}")"
+  # Lượt bị dừng vì treo không phải dấu hiệu bước khó: chạy lại cùng model thay vì leo thang
+  if [[ "$HUNG" == 1 ]]; then
+    hung_count=$((hung_count + 1))
+    if (( hung_count <= MAX_HANG_RETRIES )); then
+      warn "  ↻  Chạy lại với cùng model (lần $hung_count/$MAX_HANG_RETRIES)"
+      failed_step=""
+    fi
+  fi
 done
 
 warn "⏸  Đã chạm giới hạn $MAX_RUNS lần chạy. Kiểm tra file task và $LOG."

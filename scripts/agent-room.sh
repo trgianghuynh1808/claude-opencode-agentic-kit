@@ -80,6 +80,8 @@ PLAN_ENGINE="claude"
 PLAN_MODEL=""
 # Giữ máy thức khi phòng chạy (macOS caffeinate). "false" = để máy tự ngủ.
 KEEP_AWAKE="true"
+# Báo Telegram khi máy dùng pin dưới ngưỡng % này (0 = tắt)
+BATTERY_WARN="40"
 # /task tách task: "lines" (mỗi dòng một task, không tốn Claude) hoặc "claude" (Manager tách)
 AUTO_SPLIT="lines"
 # Sau /ship, giữ lại bao nhiêu task đã ship gần nhất trên board (phần cũ hơn được gỡ và ghi vào Activity Log)
