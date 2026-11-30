@@ -44,7 +44,7 @@ Do not expose the port (no tunnel, no `0.0.0.0`): whoever has the token can run 
 
 **Projects (left sidebar).** Every room in the bridge registry (`bridge-bot/rooms.json`). A dot shows whether the room runs and whether it is working; **★** makes a project the default (opened at start; the first one when none is starred). `＋ Tạo project` is below the list.
 
-**Tickets.** One card per ticket on the board: state, four stages (Plan → Code → Verify & review → Merge) with ✓ / ● / ○ / ✕, a progress bar and %, `steps done/total`, `epic` and `after Tnn` chips (🔒 when it waits for a task that is not merged), duration. Filters: open / done / all. Updated the moment the board or a task file changes.
+**Tickets.** One card per ticket on the board, in **the order the room works in** (oldest first; the tasks of a split request sit where they will run, so the top card is the next one done or in progress). **Done** lists the newest first; **All** shows the open ones in that order, then the done ones newest first): state, four stages (Plan → Code → Verify & review → Merge) with ✓ / ● / ○ / ✕, a progress bar and %, `steps done/total`, `epic` and `after Tnn` chips (🔒 when it waits for a task that is not merged), duration. Filters: open / done / all. Updated the moment the board or a task file changes.
 
 Percent: plan 0-15 by state, **code 15-75 by ticked steps** (a crossed-out step replaced by others does not count), verify 80-90, merged/shipped 100. Amber = waiting for you, red = blocked.
 

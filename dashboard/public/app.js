@@ -177,9 +177,9 @@ async function ticketsView(main, name) {
   const draw = async () => {
     const b = await api(`/api/p/${encodeURIComponent(name)}/board`);
     const sig = JSON.stringify(b) + filter; if (sig === last) return; last = sig;
-    const ts = [...b.tasks].reverse();
-    const open = ts.filter((t) => !t.done), waiting = open.filter((t) => t.waiting_user || t.held), finished = ts.filter((t) => t.done);
-    const shown = filter === "all" ? ts : filter === "done" ? finished : open;
+    const ts = [...b.tasks];   // board order = the order the room works in (oldest first; an epic's tasks sit where they will run)
+    const open = ts.filter((t) => !t.done), waiting = open.filter((t) => t.waiting_user || t.held), finished = ts.filter((t) => t.done).reverse();   // open: next to do first; done: newest first
+    const shown = filter === "all" ? [...open, ...finished] : filter === "done" ? finished : open;
     const y = main.scrollTop;
     main.innerHTML = `<div class="page">
       <div class="page-head"><h1>${esc(b.project)}</h1>
