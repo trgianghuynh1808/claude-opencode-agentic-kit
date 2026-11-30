@@ -123,7 +123,7 @@ document.addEventListener("click", async (e) => {
   const cl = e.target.closest(".clamp"); if (cl) cl.classList.toggle("open");
   const star = e.target.closest("[data-star]");
   if (star) { e.stopPropagation(); try { await api("/api/default", { method: "POST", body: { name: star.dataset.star } }); await loadProjects(); renderSide(); toast(`★ ${star.dataset.star} là project mặc định`); } catch (x) { toast(x.message, true); } return; }
-  const g = e.target.closest("[data-go]"); if (g) go(g.dataset.go);
+  const g = e.target.closest("[data-go]"); if (g && !e.target.closest("a[href]")) go(g.dataset.go);
 });
 
 // ---------- router ----------
@@ -157,6 +157,8 @@ const stIcon = { done: "✓", active: "●", todo: "○", blocked: "✕" };
 const pClass = (t) => (t.state === "BLOCKED" ? "blocked" : t.waiting_user ? "wait" : t.done ? "done" : ["in_progress", "planning", "splitting", "revise"].includes(t.state) ? "working" : "");
 const hhmm = (s) => (s || "").slice(5, 16);
 
+const ghState = (c) => (c.shipped ? "đã ship · main" : c.on_github ? "trên GitHub" : "chưa lên GitHub");
+const ghChip = (c, full) => `<a class="chip gh ${c.on_github ? "" : "warn"}" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(full ? (c.subject || "") : c.on_github ? "Commit của ticket trên GitHub" : "Commit chưa lên GitHub: mở được sau /ship")}">⎇ ${esc(c.hash)} · ${esc(c.shipped === undefined ? "" : ghState(c))} ↗</a>`;
 function ticketCard(t, name) {
   const st = stageStatuses(t);
   const stepTxt = t.steps_total ? `${t.steps_done}/${t.steps_total} bước` : "";
@@ -164,7 +166,7 @@ function ticketCard(t, name) {
     <div class="top"><span class="id">${t.id}</span><div class="title">${esc(t.title)}</div>${badge(t.state)}</div>
     <div class="stages">${["plan", "code", "verify", "merge"].map((k, i) => `<div class="stage ${st[i]}"><div class="n">${stIcon[st[i]]} ${STAGE_LABEL[k]}</div><div class="d">${k === "code" && stepTxt ? esc(stepTxt) : k === "verify" && t.verify ? esc("VERIFY " + t.verify) : ""}</div></div>`).join("")}</div>
     <div class="prow"><div class="progress ${pClass(t)}"><i style="width:${t.percent}%"></i></div><span class="pct">${t.percent}%</span></div>
-    <div class="chips">${t.epic ? `<span class="chip">epic ${esc(t.epic)}</span>` : ""}${t.after.length ? `<span class="chip ${t.held ? "warn" : ""}">${t.held ? "🔒 chờ " : "sau "}${esc(t.after.join(", "))}</span>` : ""}${t.duration ? `<span class="chip">⏱ ${esc(t.duration)}</span>` : ""}${t.started ? `<span class="chip">bắt đầu ${esc(hhmm(t.started))}</span>` : ""}</div>
+    <div class="chips">${t.epic ? `<span class="chip">epic ${esc(t.epic)}</span>` : ""}${t.after.length ? `<span class="chip ${t.held ? "warn" : ""}">${t.held ? "🔒 chờ " : "sau "}${esc(t.after.join(", "))}</span>` : ""}${t.duration ? `<span class="chip">⏱ ${esc(t.duration)}</span>` : ""}${t.started ? `<span class="chip">bắt đầu ${esc(hhmm(t.started))}</span>` : ""}${t.gh ? ghChip(t.gh) : ""}</div>
   </div>`;
 }
 
@@ -232,7 +234,8 @@ async function ticketView(main, name, tid) {
       <div style="flex:1;min-width:0"><b class="clamp" title="bấm để xem hết">${esc(t.title)}</b>${t.epic ? `<div class="chips"><span class="chip">epic ${esc(t.epic)}</span>${t.after.length ? `<span class="chip ${t.held ? "warn" : ""}">${t.held ? "🔒 chờ " : "sau "}${esc(t.after.join(", "))}</span>` : ""}</div>` : ""}</div>${badge(t.state)}</div>
       <div class="stages">${d.pipeline.map((p) => `<div class="stage ${p.status}"><div class="n">${stIcon[p.status]} ${esc(p.label)}</div><div class="d">${esc([p.who, p.duration, p.detail].filter(Boolean).join(" · "))}</div></div>`).join("")}</div>
       <div class="prow"><div class="progress ${pClass(t)}"><i style="width:${t.percent}%"></i></div><span class="pct">${t.percent}%</span></div>
-      <div class="chips"><span class="chip">${t.steps_done}/${t.steps_total} bước</span>${d.usage.calls ? `<span class="chip">${d.usage.calls} lượt Tech Lead · ${d.usage.input.toLocaleString()} in / ${d.usage.output.toLocaleString()} out</span>` : ""}${t.duration ? `<span class="chip">⏱ ${esc(t.duration)}</span>` : ""}${d.commits.length ? `<span class="chip">${d.commits.length} commit</span>` : ""}</div></div>`;
+      <div class="chips"><span class="chip">${t.steps_done}/${t.steps_total} bước</span>${d.usage.calls ? `<span class="chip">${d.usage.calls} lượt Tech Lead · ${d.usage.input.toLocaleString()} in / ${d.usage.output.toLocaleString()} out</span>` : ""}${t.duration ? `<span class="chip">⏱ ${esc(t.duration)}</span>` : ""}${d.commits.length ? `<span class="chip">${d.commits.length} commit</span>` : ""}</div>
+      ${(() => { const g = d.github || {}; if (!g.repo && !g.hint) return ""; return `<div class="chips ghrow">${g.repo ? `<a class="chip gh" href="${esc(g.repo)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ""}${g.commit ? ghChip(g.commit, true) : ""}${(g.links || []).map((l) => `<a class="chip gh" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} ↗</a>`).join("")}${g.hint ? `<span class="chip warn" style="white-space:normal">${esc(g.hint)}</span>` : ""}</div>`; })()}</div>`;
   };
   const drawLeft = () => {
     if (!sel || !d.agents.some((a) => a.key === sel)) sel = (d.agents.find((a) => a.status === "working") || d.agents[1]).key;

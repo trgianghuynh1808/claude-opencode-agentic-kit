@@ -78,6 +78,9 @@ MAX_TURNS_PLAN="40"
 # Ai lên/sửa plan: "claude" (mặc định) hoặc "opencode" (dùng PLAN_MODEL, vd openai/<model>; lỗi thì tự rơi về Claude). Đổi nhanh: /config plan_engine opencode
 PLAN_ENGINE="claude"
 PLAN_MODEL=""
+# Sau mỗi lần Tech Lead merge một task vào staging, đẩy staging lên GitHub để link commit của ticket (trên dashboard) mở được ngay.
+# "false" = commit chỉ ở staging local, link mở được sau /ship (lúc main được push)
+PUSH_STAGING="false"
 # Giữ máy thức khi phòng chạy (macOS caffeinate). "false" = để máy tự ngủ.
 KEEP_AWAKE="true"
 # Báo Telegram khi máy dùng pin dưới ngưỡng % này (0 = tắt)

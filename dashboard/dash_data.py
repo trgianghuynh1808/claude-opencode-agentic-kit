@@ -225,12 +225,90 @@ def public(v):
     return {k: val for k, val in v.items() if not k.startswith("_")}
 
 
+# ---------- GitHub links of a ticket ----------
+def task_file_path(slug):
+    hits = glob.glob(f"{AG}/tasks/*{slug}*.md")
+    if hits:
+        return hits[0]
+    stg = ro.read_env().get("STAGING_BRANCH", "staging")
+    rc, out = ro.git("ls-tree", "-r", "--name-only", stg, f"{AG}/tasks/")
+    return next((p for p in out.splitlines() if slug in p), "") if rc == 0 else ""
+
+
+def commit_of(t, stg):
+    """The squash commit a merged ticket left on staging. Newer commits carry a `Task: Tnn slug` trailer (found from the id alone);
+    older ones are found as the first commit that brought the task file onto staging (it only enters through the squash)."""
+    rc, out = ro.git("log", "-1", "--format=%H", f"--grep=^Task: {t['id']} ", stg)
+    if rc == 0 and out.strip():
+        return out.strip()
+    path = task_file_path(t["slug"])
+    if path:
+        rc, out = ro.git("log", "--reverse", "--format=%H", stg, "--", path)
+        if rc == 0 and out.strip():
+            return out.split()[0]
+    return ""
+
+
+def remote_refs(h):
+    rc, out = ro.git("for-each-ref", "--contains", h, "refs/remotes/origin", "--format=%(refname:short)")
+    return [x for x in out.split() if rc == 0 and not x.endswith("/HEAD")]
+
+
+def github_commit(t, env, base):
+    """{hash, full, url, on_github, shipped, refs} or None. `on_github` is as of the last push/fetch of this clone."""
+    stg, main = env.get("STAGING_BRANCH", "staging"), env.get("MAIN_BRANCH", "main")
+    h = commit_of(t, stg)
+    if not h:
+        return None
+    refs = remote_refs(h)
+    return {"hash": h[:7], "full": h, "url": f"{base}/commit/{h}", "on_github": bool(refs), "refs": refs, "shipped": f"origin/{main}" in refs}
+
+
+def github_info(t, env):
+    """Everything the ticket page links to on GitHub: the squash commit (the ticket's permanent trace), the task branch while it is
+    still on GitHub, the plan file at that commit. Nothing here talks to GitHub: it reads this clone's remote-tracking refs."""
+    base = ro.repo_web_url()
+    out = {"repo": base, "commit": None, "links": [], "hint": ""}
+    if not base:
+        out["hint"] = "Project này chưa có remote GitHub (origin) nên không có link."
+        return out
+    stg = env.get("STAGING_BRANCH", "staging")
+    if t["state"] in ("done", "shipped") or t["done"]:
+        c = github_commit(t, env, base)
+        out["commit"] = c
+        if c:
+            subj = ro.git("log", "-1", "--format=%s", c["full"])[1].strip()
+            c["subject"] = subj
+            path = task_file_path(t["slug"])
+            if path and ro.git("cat-file", "-e", f"{c['full']}:{path}")[0] == 0:
+                out["links"].append({"label": "Plan của ticket", "url": f"{base}/blob/{c['full']}/{path}", "kind": "plan"})
+            if not c["on_github"]:
+                out["hint"] = ("Commit này mới chỉ nằm ở nhánh " + stg + " trên máy bạn, chưa có trên GitHub: link sẽ mở được sau /ship "
+                               "(lúc main được push). Muốn mở được ngay sau mỗi lần merge, bật /config push_staging on.")
+        else:
+            out["hint"] = "Chưa tìm thấy commit của ticket này trên " + stg + "."
+    br = f"task/{t['slug']}"
+    if ro.git("show-ref", "--verify", "--quiet", f"refs/remotes/origin/{br}")[0] == 0:
+        out["links"].insert(0, {"label": "Nhánh task (từng bước)", "url": f"{base}/tree/{br}", "kind": "branch"})
+        out["links"].insert(1, {"label": f"So sánh với {stg}", "url": f"{base}/compare/{stg}...{br}", "kind": "compare"})
+    elif not out["commit"] and t["state"] in ("in_progress", "done"):
+        out["hint"] = "Nhánh task chưa được push lên GitHub (cần COMMIT_LINKS bật)."
+    return out
+
+
 def cmd_board():
     lines = ro.read_board()
     now = datetime.now().timestamp()
     env = ro.read_env()
     ts = ro.tasks(lines)
     out = [public(view_of(t, lines, now)) for t in ts]
+    base = ro.repo_web_url()
+    if base:   # a GitHub chip on the cards of the latest merged tickets (two git calls each, so not for the whole history)
+        by_id = {t["id"]: t for t in ts}
+        for v in sorted((x for x in out if x["state"] in ("done", "shipped")), key=lambda x: -int(x["id"][1:]))[:10]:
+            c = github_commit(by_id[v["id"]], env, base)
+            if c:
+                v["gh"] = {"hash": c["hash"], "url": c["url"], "on_github": c["on_github"], "shipped": c["shipped"]}
     return {
         "project": env.get("PROJECT_NAME") or os.path.basename(os.getcwd()),
         "auto_mode": env.get("AUTO_MODE") == "true", "phase": ro.get_phase(lines),
@@ -375,7 +453,7 @@ def cmd_task(tid):
         epic_md = read(f"{AG}/epics/{t['epic']}.md")[:60000]
     return {
         "ticket": public(v),
-        "plan_md": text[:80000], "epic_md": epic_md,
+        "plan_md": text[:80000], "epic_md": epic_md, "github": github_info(t, env),
         "goal": "\n".join(ro.section_lines(text, "Mục tiêu")),
         "idea": "\n".join(ro.section_lines(text, "Ý tưởng")),
         "steps": [{k: s[k] for k in ("n", "done", "level", "text", "replaced")} for s in v["_steps"]],
@@ -493,6 +571,7 @@ CONFIG_SCHEMA = [
     ("MAX_TURNS_TECHLEAD", "Số lượt tối đa của Tech Lead", "Giới hạn", "int", [10, 400], "150", "Chặn một lần chạy lạc đốt quota"),
     ("MAX_TURNS_MANAGER", "Số lượt tối đa của Manager", "Giới hạn", "int", [1, 200], "20", ""),
     ("MAX_TURNS_PLAN", "Số lượt tối đa của /plan", "Giới hạn", "int", [5, 200], "40", "Câu hỏi /plan chỉ đọc repo"),
+    ("PUSH_STAGING", "Đẩy staging lên GitHub sau mỗi lần merge", "Chạy việc", "bool", None, "false", "Bật thì link commit của ticket mở được ngay trên GitHub; tắt thì chỉ mở được sau /ship"),
     ("KEEP_AWAKE", "Giữ máy thức", "Máy", "bool", None, "true", "Bọc manager và watcher bằng caffeinate (macOS). Áp dụng khi khởi động lại phòng"),
     ("BATTERY_WARN", "Cảnh báo pin dưới (%)", "Máy", "int", [0, 100], "40", "Báo Telegram khi máy chạy bằng pin dưới ngưỡng này. 0 = tắt"),
 ]

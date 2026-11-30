@@ -155,3 +155,5 @@ body[data-live="on"] .livebadge i { background: var(--green); animation: pulse 2
 body[data-live="off"] .livebadge i { background: var(--amber); } body[data-live="off"] .livebadge .on { display: none; } body[data-live="off"] .livebadge .off { display: inline; color: var(--amber); }
 @media (max-width: 1100px) { .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 1000px) { .vgrid { grid-template-columns: 1fr; } .mini { grid-template-columns: 1fr; } }
+
+.chip.gh { color: var(--blue); border-color: #5aa9ff44; } .chip.gh:hover { text-decoration: none; border-color: var(--blue); } .chip.gh.warn { color: var(--amber); border-color: #f2b84b55; } .ghrow { align-items: center; }

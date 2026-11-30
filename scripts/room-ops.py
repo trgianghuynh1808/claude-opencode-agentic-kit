@@ -137,6 +137,7 @@ CONFIG = [
     ("chat", "CHAT_WITH_CLAUDE", "Chat With Claude", "bool", "false", "bật = Claude trả lời tin thường (tốn quota)"),
     ("model_manager", "MODEL_MANAGER", "Manager Model", "model", "", "haiku, sonnet, opus hoặc id đầy đủ; `default` = mặc định của claude"),
     ("model_techlead", "MODEL_TECHLEAD", "Tech Lead Model", "model", "", "như trên"),
+    ("push_staging", "PUSH_STAGING", "Push Staging", "bool", "false", "bật = sau mỗi lần merge, đẩy nhánh staging lên GitHub để link commit của ticket mở được ngay (không thì chỉ có sau /ship)"),
     ("plan_engine", "PLAN_ENGINE", "Plan Engine", ("claude", "opencode"), "claude", "ai lên plan (và sửa plan): claude = Tech Lead Claude · opencode = OpenCode với `plan_model` (đỡ quota Claude; verify/review/merge vẫn là Claude)"),
     ("plan_model", "PLAN_MODEL", "Plan Model", "model", "", "model cho plan khi `plan_engine opencode`, dạng provider/model (xem `opencode models`), ví dụ openai/gpt-..."),
     ("fix_cycles", "MAX_FIX_CYCLES", "Max Fix Cycles", (1, 5), "2", "số vòng sửa tối đa trước khi báo kẹt (1 đến 5)"),
@@ -293,9 +294,9 @@ def status_text():
         out += ["", "Board đang trống nè 🍃 Gõ `/task <việc cần làm>` để mình bắt đầu nhé."]
     out += ["", "**Cấu hình** (đổi bằng `/config`)"]
     pretty = {"Plan Approval": lambda v: "bạn duyệt plan" if v == "ask" else "tự duyệt", "Commit Links": lambda v: "bật" if v == "ON" else "tắt",
-              "Auto Split": lambda v: {"lines": "mỗi dòng một task", "smart": "tự tách việc dài"}.get(v, "Claude tách"), "Chat With Claude": lambda v: "bật" if v == "ON" else "tắt"}
+              "Auto Split": lambda v: {"lines": "mỗi dòng một task", "smart": "tự tách việc dài"}.get(v, "Claude tách"), "Chat With Claude": lambda v: "bật" if v == "ON" else "tắt", "Push Staging": lambda v: "bật" if v == "ON" else "tắt"}
     names = {"Plan Approval": "Duyệt plan", "Commit Links": "Link commit", "Auto Split": "Tách /auto", "Chat With Claude": "Claude trả lời tin thường",
-             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Split Min Chars": "Độ dài tối thiểu để tách", "Plan Engine": "Ai lên plan", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
+             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Split Min Chars": "Độ dài tối thiểu để tách", "Plan Engine": "Ai lên plan", "Push Staging": "Đẩy staging lên GitHub", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
              "Dev Port": "Cổng dev"}
     for label, value in config_pairs(e):
         shown = pretty.get(label, lambda v: v)(value)
@@ -1441,7 +1442,9 @@ def cmd_merge_task(task_id, subject, body="", note=""):
         return f"ERROR: squash {branch} vào {stg} bị lỗi (xung đột?): {out[:300]}"
     if git("diff", "--cached", "--quiet")[0] == 0:
         return f"ERROR: nhánh {branch} không có thay đổi nào so với {stg}, không commit gì"
-    args = ["commit", "-q", "-m", subject.strip()] + (["-m", body.strip()] if body.strip() else [])
+    # The squash commit is the ticket's permanent trace on GitHub (the task branch is deleted). A trailer names the ticket, so the
+    # commit can be found again from the id alone: git log --grep "^Task: T60 ".
+    args = ["commit", "-q", "-m", subject.strip()] + (["-m", body.strip()] if body.strip() else []) + ["-m", f"Task: {task_id} {t['slug']}"]
     rc, out = git(*args)
     if rc != 0:
         git("reset", "-q", "--merge")
@@ -1452,7 +1455,11 @@ def cmd_merge_task(task_id, subject, body="", note=""):
     set_state(lines, task_id, "done")
     log_line(lines, f"{task_id}: {note.strip() or 'Verify PASS'}, đã squash vào {stg} ({sha}).")
     write_board(lines)
-    return f"✅ {task_id}: đã squash {branch} vào {stg} ({sha}), task [done]."
+    pushed = ""
+    if read_env().get("PUSH_STAGING", "false") == "true" and repo_web_url():
+        # opt-in: without it the squash commit is only on the local staging branch until /ship, so its GitHub link would 404 until then
+        pushed = " Đã push staging lên GitHub." if git_remote_cmd("push", "-q", "origin", stg) else " Push staging lên GitHub chưa được (xem ops.log), link commit sẽ mở được sau /ship."
+    return f"✅ {task_id}: đã squash {branch} vào {stg} ({sha}), task [done].{pushed}"
 
 
 def is_task_shot(t, path):

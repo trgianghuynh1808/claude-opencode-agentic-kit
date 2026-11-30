@@ -42,6 +42,12 @@ Do not expose the port (no tunnel, no `0.0.0.0`): whoever has the token can run 
 
 Percent: plan 0-15 by state, **code 15-75 by ticked steps** (a crossed-out step replaced by others does not count), verify 80-90, merged/shipped 100. Amber = waiting for you, red = blocked.
 
+**GitHub links.** Every merged ticket has exactly **one squash commit** on staging, and that commit is its permanent trace (the task branch is deleted after the merge). The cards of the latest merged tickets show `⎇ <hash> · <state> ↗`, and the ticket detail has a GitHub row: the repo, the **commit** (the whole diff of the ticket), the **plan file** at that commit, and, while the task branch is still on GitHub, the **branch** and a **compare** view against staging (the step-by-step commits).
+
+States: *đã ship · main* (the commit is on `origin/main`), *trên GitHub* (pushed, e.g. `origin/staging`), or *chưa lên GitHub* (it only exists in the local staging branch; the link works after `/ship`, when `main` is pushed). The state comes from this clone's remote-tracking refs (the last push or fetch); the dashboard never contacts GitHub. To make the link work right after each merge, turn on **Đẩy staging lên GitHub** (`/config push_staging on`, or the Config page): the daemon then pushes staging after every merge.
+
+How a ticket is matched to its commit: new squash commits carry a `Task: T60 task-60-slug` trailer (`git log --grep "^Task: T60 "` finds it from the id alone); older commits are found as the first commit that brought the task file onto staging. Only GitHub remotes get links (other hosts show a note).
+
 **Ticket detail.** Header with the stages (who did each, how long) and the bar. Left: **the agents** (Manager, Tech Lead, Dev, Activity) with state, engine and model (e.g. `opencode openai/gpt-6.2-sol (plan) · claude sonnet (verify)`), the step-by-step list with difficulty labels, test cases with PASS/FAIL, notes and Verify lines, the hand-offs between agents, commits. Right: a **terminal per agent**, one at a time (click an agent). Updated as soon as a log changes (pushed), ANSI colours, follow / wrap / copy.
 
 Where each terminal comes from (nothing new is written by the rooms):
