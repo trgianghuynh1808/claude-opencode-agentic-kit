@@ -72,7 +72,9 @@ const STATE_FILE = path.join(DATA, "state.json");
 function state() { try { return JSON.parse(fs.readFileSync(STATE_FILE, "utf8")); } catch { return {}; } }
 function saveState(s) { fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2)); }
 function projectOf(name) { return rooms().find((r) => r.name === name) || null; }
-const tmuxHas = async (name) => (await run("tmux", ["has-session", "-t", `room-${name}`], { timeout: 5000 })).code === 0;
+const tmuxHas = async (name) =>
+  (await run("tmux", ["has-session", "-t", `room-${name}`], { timeout: 5000 })).code === 0 ||
+  (await run("pm2", ["describe", `room-${name}-manager`], { timeout: 5000 })).code === 0; // phòng chạy bằng pm2
 function readKv(file) {
   const out = {};
   try { for (const l of fs.readFileSync(file, "utf8").split("\n")) { const m = l.match(/^([A-Z_][A-Z0-9_]*)="?([^"\n]*)"?\s*$/); if (m) out[m[1]] = m[2]; } } catch { /* none */ }
@@ -372,7 +374,7 @@ async function api(req, res, url) {
   let r;
 
   if (url.pathname === "/api/meta" && method === "GET") {
-    const bridge = (await run("tmux", ["has-session", "-t", "agent-bridge"], { timeout: 5000 })).code === 0;
+    const bridge = (await run("tmux", ["has-session", "-t", "agent-bridge"], { timeout: 5000 })).code === 0 || (await run("pm2", ["describe", "agent-bridge"], { timeout: 5000 })).code === 0;
     const env = readDotenv(path.join(KIT, "bridge-bot", ".env"));
     return json(res, 200, { kit_dir: KIT, kit_version: await kitHead(), bridge_running: bridge, telegram_ready: !!(env.BOT_TOKEN && env.TELEGRAM_CHAT_ID),
       projects_dir: PROJECTS_DIR, port: PORT, gh: await ghLoggedIn() });
