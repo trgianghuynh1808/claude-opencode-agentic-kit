@@ -19,7 +19,7 @@ room_name() {
   local n=""
   [[ -f "$AG/room.env" ]] && n="$(sed -nE 's/^PROJECT_NAME="?([^"]*)"?$/\1/p' "$AG/room.env" | head -1)"
   n="${n:-$(basename "$ROOM_DIR")}"
-  echo "$n" | tr -c 'A-Za-z0-9_.-\n' '-'
+  echo "$n" | tr -c 'A-Za-z0-9_.\n-' '-'
 }
 
 rooms_file() {

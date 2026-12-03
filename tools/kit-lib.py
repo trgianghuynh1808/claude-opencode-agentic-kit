@@ -150,7 +150,12 @@ def cmd_detect_port(project):
 
 def tmux_has(name):
     try:
-        return subprocess.run(["tmux", "has-session", "-t", f"room-{name}"], capture_output=True).returncode == 0
+        if subprocess.run(["tmux", "has-session", "-t", f"room-{name}"], capture_output=True).returncode == 0:
+            return True
+    except OSError:
+        pass
+    try:  # phòng chạy bằng pm2 (không có tmux)
+        return subprocess.run(["pm2", "describe", f"room-{name}-manager"], capture_output=True).returncode == 0
     except OSError:
         return False
 
