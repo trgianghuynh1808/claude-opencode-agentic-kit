@@ -219,7 +219,7 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
     # Chế độ chỉ đọc (/plan, Manager không công cụ): OpenCode không có cờ --tools, nên tắt quyền ghi và chạy lệnh
     [[ -n "${RC_TOOLS+x}" ]] && envp=(env 'OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}')
     local full="$2"; [[ -n "$pre" ]] && full="$pre"$'\n\n'"$2"
-    with_timeout "$tmo" ${envp[@]+"${envp[@]}"} opencode run --model "$oc_model" --format json "$full" >"$stream" 2>>"$LOGDIR/$role.err"; crc=$?
+    with_timeout "$tmo" ${envp[@]+"${envp[@]}"} opencode run --model "$oc_model" --format json "$full" </dev/null >"$stream" 2>>"$LOGDIR/$role.err"; crc=$?
     CALL_T0="$t0" python3 "$OPS" tools-live "$role" "$label" "$stream" "$st" flush >/dev/null 2>&1
     raw="$(cat "$stream")"
     used_model="$oc_model"

@@ -179,7 +179,7 @@ run_agent() {
   echo "=== $(date '+%F %T') · $title · $model ===" >> "$LOG"
 
   if [[ "$VERBOSE" == "1" ]]; then
-    opencode "${args[@]}" "$prompt" 2>&1 | stamp_tee || true
+    opencode "${args[@]}" "$prompt" </dev/null 2>&1 | stamp_tee || true
     return
   fi
 
@@ -188,9 +188,9 @@ run_agent() {
   HUNG=0
 
   if [[ "$ACTIONS" == "1" ]]; then
-    ( opencode "${args[@]}" "$prompt" 2>&1 | stamp_tee | action_feed ) &
+    ( opencode "${args[@]}" "$prompt" </dev/null 2>&1 | stamp_tee | action_feed ) &
   else
-    ( opencode "${args[@]}" "$prompt" 2>&1 | stamp_tee > /dev/null ) &
+    ( opencode "${args[@]}" "$prompt" </dev/null 2>&1 | stamp_tee > /dev/null ) &
   fi
   pid=$!
   last_check=$(date +%s); idle_base=$last_check
