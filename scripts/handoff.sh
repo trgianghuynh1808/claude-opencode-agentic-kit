@@ -10,6 +10,11 @@ set -euo pipefail
 TASK="${1:?Usage: scripts/handoff.sh .agents/tasks/<file>.md}"
 [[ -f "$TASK" ]] || { echo "Không thấy file task: $TASK"; exit 1; }
 
+# Epic (.agents/epics/): do Tech Lead tạo khi tách yêu cầu dài, là lịch sử chứ không phải việc dở của bạn: tự commit để khỏi chặn hand-off.
+if [[ -n "$(git status --porcelain --untracked-files=all -- .agents/epics 2>/dev/null)" ]]; then
+  git add -- .agents/epics && git commit -q -m "chore: commit epic breakdown" -- .agents/epics || true
+fi
+
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "⛔ Working tree chưa sạch. Commit file task (và mọi thay đổi khác) trước khi giao việc."
   git status --short
