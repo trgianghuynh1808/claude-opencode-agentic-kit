@@ -18,7 +18,7 @@ pct="$(grep -oE '[0-9]+%' <<<"$batt" | head -1 | tr -d '%')"
 
 stamp="$AG/battery.warned"
 now="$(date +%s)"
-last="$(stat -f %m "$stamp" 2>/dev/null || stat -c %Y "$stamp" 2>/dev/null || echo 0)"
+last="$(stat -c %Y "$stamp" 2>/dev/null || stat -f %m "$stamp" 2>/dev/null || echo 0)"
 (( now - last >= 1800 )) || exit 0
 touch "$stamp"
 

@@ -163,7 +163,7 @@ print_new_commits() {
   SEEN="$head"
 }
 
-file_mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
+file_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
 kill_tree() {   # dừng một tiến trình và mọi con cháu của nó (OpenCode chạy npm, playwright, ...)
   local p="$1" c
   for c in $(pgrep -P "$p" 2>/dev/null); do kill_tree "$c"; done
