@@ -26,9 +26,9 @@ set -euo pipefail
 
 # Mặc định — có thể ghi đè trong .agents/config.sh hoặc bằng biến môi trường
 MODELS=(
-  "openai/gpt-5.4-mini"   # 0: dễ
-  "openai/gpt-5.5"               # 1: vừa
-  "openai/gpt-5.6-sol"         # 2: khó
+  "openai/gpt-5.6-sol"   # 0: dễ
+  "openai/gpt-6.2-sol"               # 1: vừa
+  "openai/gpt-6.2-astra"         # 2: khó
 )
 # Mức [vừa] chọn model theo thư mục của file đầu tiên trong bước ("tiền tố=model").
 # Không khớp quy tắc nào thì dùng MODELS[1]. Để trống = luôn dùng MODELS[1].
@@ -36,7 +36,7 @@ MEDIUM_RULES=()
 # Bước có file đầu tiên khớp một tiền tố ở đây luôn chạy trong PHIÊN MỚI (không --continue), để context không phình
 # theo các bước trước (mỗi lượt gọi model chậm dần khi phiên dài). Plan phải tự mang đủ ngữ cảnh. Để trống = nối tiếp như thường.
 FRESH_RULES=()
-DEFAULT_VERIFY_MODEL="openai/gpt-5.5"
+DEFAULT_VERIFY_MODEL="openai/gpt-6.2-sol"
 DEFAULT_VERIFY_URL="http://localhost:5173"
 DEFAULT_CHECK_HINT="lệnh typecheck/lint và các test liên quan theo mục Commands trong AGENTS.md"
 DEFAULT_VERIFY_HINT=""

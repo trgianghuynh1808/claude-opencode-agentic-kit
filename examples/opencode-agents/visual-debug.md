@@ -1,7 +1,7 @@
 ---
 description: Debug visual failures from screenshots / image diffs. Not for logic errors.
 mode: subagent
-model: openai/gpt-5.5
+model: openai/gpt-6.2-sol
 permissions:
   - action: edit
     resource: "*"

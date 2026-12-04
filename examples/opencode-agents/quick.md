@@ -1,7 +1,7 @@
 ---
 description: Small, clear tasks: fix text/config, rename, write a test for an existing function. Use for plan steps labeled [dễ].
 mode: subagent
-model: openai/gpt-5.4-mini
+model: openai/gpt-5.6-sol
 steps: 15
 ---
 Only do the step you were given in the task file. Do not refactor.
