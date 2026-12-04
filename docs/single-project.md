@@ -175,7 +175,7 @@ Example OpenCode subagents (optional, the scripts don't need them): [`examples/o
 - The screen shows a summary only; **the full output** goes to `.agents/run.log`, each line stamped with the clock time and seconds since the run started:
 
   ```
-  === 2026-11-21 18:30:02 · bước 1–2 · opencode-go/glm-5.3 ===
+  === 2026-11-21 18:30:02 · bước 1–2 · openai/gpt-5.5 ===
   18:30:41 +39s │ ← Edit client/src/ui/OrdersPanel.ts
   18:30:42 +40s │ $ npx playwright test tests/orders-panel.spec.ts
   ```
@@ -197,7 +197,6 @@ Example OpenCode subagents (optional, the scripts don't need them): [`examples/o
 | Symptom | Cause / fix |
 |---|---|
 | `Working tree đang có thay đổi chưa commit` (uncommitted changes) | The script only runs on a clean tree, so every step can be rolled back. Commit or stash first. Make sure `.agents/queue/` is ignored. |
-| `This OpenCode Go model is hosted outside Europe and the United States` | Your OpenCode account is region-restricted. Console → Settings → Privacy → Regions → Global, or switch to US/EU-hosted models in `config.sh`. |
 | The left pane hangs on the first step | `opencode run` may be waiting for a permission. See `opencode run --help` / OpenCode's permission settings. |
 | Odd results when switching models mid-task | Try `REUSE_SESSION=0`. |
 | The script continues the wrong session | `--continue` resumes the most recent session in the project — don't run interactive `opencode` in the same repo while the script runs (use a git worktree). |

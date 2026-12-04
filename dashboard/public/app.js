@@ -712,7 +712,7 @@ async function analyzeView(main, name) {
     }
     tables.eng = table(["Engine:model", "Lượt plan", "Trung vị", "Trung bình", "Lượt TB", "Token vào mới TB", "Ngữ cảnh TB", "Token ra TB"], d.plan_engines.map((e) => [prettyKey(e.key), e.n, fmtDur(e.median_s), fmtDur(e.avg_s), e.avg_turns, fmtNum(e.avg_in), fmtNum(e.avg_ctx), fmtNum(e.avg_out)]));
     // dev speed
-    hbars($("#b-dev"), d.dev_models.map((m) => ({ label: m.model.replace(/^opencode-go\//, ""), value: m.min_per_step, text: `${m.min_per_step} phút/bước`, color: SLOT[0],
+    hbars($("#b-dev"), d.dev_models.map((m) => ({ label: m.model.replace(/^[^/]+\//, ""), value: m.min_per_step, text: `${m.min_per_step} phút/bước`, color: SLOT[0],
       tip: { title: m.model, rows: [{ label: "phút mỗi bước", value: String(m.min_per_step), color: SLOT[0] }, { label: "số bước", value: String(m.steps) }, { label: "số lượt chạy", value: String(m.runs) }, { label: "đang làm", value: fmtDur(m.active_s) }] } })), { labelW: 150, aria: "tốc độ Dev theo model" });
     tables.dev = table(["Model", "Phút/bước", "Bước", "Lượt chạy", "Đang làm", "Tổng (cả im lặng)"], d.dev_models.map((m) => [m.model, m.min_per_step, m.steps, m.runs, fmtDur(m.active_s), fmtDur(m.total_s)]));
     // exploration

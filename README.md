@@ -13,7 +13,7 @@
 A small kit (a few bash scripts plus instruction files for the agents) that splits coding work between two agents:
 
 - **Claude Code** (Claude Pro/Max plan): the thinking work — planning, reviewing, getting unstuck.
-- **OpenCode** (e.g. the OpenCode Go plan): the token-heavy work — writing code, running tests, checking the feature in a real browser.
+- **OpenCode** (e.g. your ChatGPT Plus/Pro plan via `/connect` → OpenAI): the token-heavy work — writing code, running tests, checking the feature in a real browser.
 
 The goal: **make your Claude quota last several times longer**, while Claude still controls quality at the start (the plan) and the end (the review).
 
@@ -101,7 +101,7 @@ The two agents never talk to each other directly. **All context lives in the rep
 
 - macOS or Linux, `bash`, `git` (desktop notifications are macOS-only)
 - [Claude Code](https://code.claude.com/docs/en/setup) signed in with a Claude plan (Pro/Max)
-- [OpenCode](https://opencode.ai) with a model provider connected via `/connect` (e.g. OpenCode Go)
+- [OpenCode](https://opencode.ai) with a model provider connected via `/connect` (e.g. OpenAI with your ChatGPT plan)
 - Node.js + [Playwright Test](https://playwright.dev) for e2e tests
 - [`playwright-cli`](https://playwright.dev/docs/getting-started-cli) for the Verify phase: `npm install -g @playwright/cli@latest`
 - A terminal you can split (iTerm2, Zed, tmux...)

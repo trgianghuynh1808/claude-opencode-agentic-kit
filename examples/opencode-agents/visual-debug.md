@@ -1,7 +1,7 @@
 ---
 description: Debug visual failures from screenshots / image diffs. Not for logic errors.
 mode: subagent
-model: opencode-go/gemini-4-argon
+model: openai/gpt-5.5
 permissions:
   - action: edit
     resource: "*"

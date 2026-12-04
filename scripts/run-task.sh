@@ -26,9 +26,9 @@ set -euo pipefail
 
 # Mặc định — có thể ghi đè trong .agents/config.sh hoặc bằng biến môi trường
 MODELS=(
-  "opencode-go/deepseek-v4.1-flash"   # 0: dễ
-  "opencode-go/glm-5.3"               # 1: vừa
-  "opencode-go/kimi-k3.1-pro"         # 2: khó
+  "openai/gpt-5.4-mini"   # 0: dễ
+  "openai/gpt-5.5"               # 1: vừa
+  "openai/gpt-5.6-sol"         # 2: khó
 )
 # Mức [vừa] chọn model theo thư mục của file đầu tiên trong bước ("tiền tố=model").
 # Không khớp quy tắc nào thì dùng MODELS[1]. Để trống = luôn dùng MODELS[1].
@@ -36,7 +36,7 @@ MEDIUM_RULES=()
 # Bước có file đầu tiên khớp một tiền tố ở đây luôn chạy trong PHIÊN MỚI (không --continue), để context không phình
 # theo các bước trước (mỗi lượt gọi model chậm dần khi phiên dài). Plan phải tự mang đủ ngữ cảnh. Để trống = nối tiếp như thường.
 FRESH_RULES=()
-DEFAULT_VERIFY_MODEL="opencode-go/gemini-4-argon"
+DEFAULT_VERIFY_MODEL="openai/gpt-5.5"
 DEFAULT_VERIFY_URL="http://localhost:5173"
 DEFAULT_CHECK_HINT="lệnh typecheck/lint và các test liên quan theo mục Commands trong AGENTS.md"
 DEFAULT_VERIFY_HINT=""
@@ -467,7 +467,7 @@ while (( runs < MAX_RUNS )); do
 
   echo ""
   hr
-  echo "${BOLD}▶ Bước $range/$total${RESET}  ${BLUE}[${LABELS[$level]}]${RESET} ${DIM}${model#opencode-go/}${RESET}"
+  echo "${BOLD}▶ Bước $range/$total${RESET}  ${BLUE}[${LABELS[$level]}]${RESET} ${DIM}${model#*/}${RESET}"
   for l in "${batch_lines[@]}"; do
     echo "  $(sed -E 's/^- \[ \] ([0-9]+)\. *(\[[^]]*\])? */\1. /' <<< "$l" | cut -c1-90)"
   done
@@ -478,7 +478,7 @@ while (( runs < MAX_RUNS )); do
       mkdir -p .agents/progress
       echo "$first_step $model" >> ".agents/progress/$(basename "$TASK" .md | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//').esc"
     fi
-    say_dev_steps "Bước **$range/$total** hơi khó nhằn, mình gọi model mạnh hơn hỗ trợ nha 💪 mức **${LABELS[$level]}** · model \`${model#opencode-go/}\`" "${batch_lines[@]}"
+    say_dev_steps "Bước **$range/$total** hơi khó nhằn, mình gọi model mạnh hơn hỗ trợ nha 💪 mức **${LABELS[$level]}** · model \`${model#*/}\`" "${batch_lines[@]}"
   fi
   prompt="Đọc AGENTS.md và $TASK. Làm LẦN LƯỢT các bước $steps_csv, không làm bước nào khác.
 Sau MỖI bước: chạy $CHECK_HINT.

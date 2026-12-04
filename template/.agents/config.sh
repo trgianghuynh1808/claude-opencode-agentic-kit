@@ -3,17 +3,17 @@
 
 # Model cho từng nhãn độ khó. Xem ID chính xác: opencode models
 MODELS=(
-  "opencode-go/deepseek-v4.1-flash"   # [dễ]
-  "opencode-go/glm-5.3"               # [vừa]
-  "opencode-go/kimi-k3.1-pro"         # [khó]
+  "openai/gpt-5.4-mini"   # [dễ]
+  "openai/gpt-5.5"               # [vừa]
+  "openai/gpt-5.6-sol"         # [khó]
 )
 
 # (Tùy chọn) Mức [vừa] chọn model theo thư mục của file đầu tiên trong bước: "tiền tố=model".
 # Bước không khớp quy tắc nào dùng MODELS[1]. Ví dụ:
 # MEDIUM_RULES=(
-#   "client/=opencode-go/glm-5.3"
-#   "server/=opencode-go/deepseek-v4.1-flash"
-#   "tests/=opencode-go/deepseek-v4.1-flash"   # test-writing steps: try the cheap model, escalates on failure
+#   "client/=openai/gpt-5.5"
+#   "server/=openai/gpt-5.4-mini"
+#   "tests/=openai/gpt-5.4-mini"   # test-writing steps: try the cheap model, escalates on failure
 # )
 MEDIUM_RULES=()
 
@@ -23,7 +23,7 @@ MEDIUM_RULES=()
 FRESH_RULES=()
 
 # Model cho bước Verify trên trình duyệt (cần đọc được ảnh)
-DEFAULT_VERIFY_MODEL="opencode-go/gemini-4-argon"
+DEFAULT_VERIFY_MODEL="openai/gpt-5.5"
 
 # URL app khi chạy dev (Verify mở URL này). Thêm query bật test hook nếu có, ví dụ ?test=1
 DEFAULT_VERIFY_URL="http://localhost:5173"
