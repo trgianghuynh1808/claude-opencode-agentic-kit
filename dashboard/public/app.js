@@ -109,6 +109,7 @@ function renderSide() {
       <a href="#/p/${encodeURIComponent(name)}/agents" class="${page === "agents" ? "active" : ""}">🤖 Agents</a>
       <a href="#/p/${encodeURIComponent(name)}/analyze" class="${page === "analyze" ? "active" : ""}">📊 Analyze</a>
       <a href="#/p/${encodeURIComponent(name)}/cost" class="${page === "cost" ? "active" : ""}">💰 Chi phí</a>
+      <a href="#/p/${encodeURIComponent(name)}/context" class="${page === "context" ? "active" : ""}">📁 Context</a>
       <a href="#/p/${encodeURIComponent(name)}/plans" class="${page === "plans" ? "active" : ""}">📝 Plan &amp; hỏi đáp</a>
       <a href="#/p/${encodeURIComponent(name)}/logs" class="${page === "logs" ? "active" : ""}">📜 Logs</a>
       <a href="#/p/${encodeURIComponent(name)}/config" class="${page === "config" ? "active" : ""}">⚙️ Config &amp; Upgrade</a>
@@ -145,6 +146,7 @@ async function render() {
     if (r[2] === "agents") return agentsView(main, r[1]);
     if (r[2] === "analyze") return analyzeView(main, r[1]);
     if (r[2] === "cost") return costView(main, r[1]);
+    if (r[2] === "context") return contextView(main, r[1]);
     if (r[2] === "plans") return plansView(main, r[1], r[3]);
     if (r[2] === "logs") return logsView(main, r[1], r[3]);
     if (r[2] === "config") return configView(main, r[1]);
@@ -851,6 +853,41 @@ async function costView(main, name) {
   let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => data && draw(), 200); };
   window.addEventListener("resize", onResize); S.cleanup.push(() => window.removeEventListener("resize", onResize));
   load();
+}
+
+// ---------- context: read-only folders the agents can look at (GET/POST /api/p/<p>/context). Edits stay local until "Lưu". ----------
+async function contextView(main, name) {
+  const base = `/api/p/${encodeURIComponent(name)}/context`;
+  main.innerHTML = `<div class="page" id="ctxpage" style="max-width:1240px"><div class="page-head"><h1>Context</h1><span class="badge">${esc(name)}</span></div>
+    <div class="notice">Các thư mục này chỉ để đọc: agent không sửa tệp ở đó.</div>
+    <div id="ctxbody"><div class="empty">đang tải…</div></div>
+    <div class="ctx-bar"><button class="btn primary" id="ctx-save">Lưu</button><span class="dim" style="font-size:12px">Áp dụng từ lần gọi agent kế tiếp</span></div></div>`;
+  let items = [];
+  const row = (it) => {
+    const p = esc(it.path);
+    const head = `<td><b>${esc(it.name)}</b><br><code>${p}</code></td>`;
+    const tail = `<td><input type="text" class="ctx-desc" data-path="${p}" value="${esc(it.description || "")}" placeholder="Mô tả ngắn cho agent"></td><td><button class="btn small ctx-del" data-path="${p}">Gỡ</button></td>`;
+    if (it.missing) return `<tr class="ctx-missing" data-path="${p}">${head}<td colspan="4"><span class="badge bad">thư mục không còn tồn tại</span></td>${tail}</tr>`;
+    const git = !it.git ? `<span class="dim">không phải git</span>` : it.dirty > 0 ? `<span class="chip warn">${esc(it.dirty)} file đang sửa dở</span>` : `<span class="badge ok">sạch</span>`;
+    const docs = [...(it.docs || []).map((d) => `<span class="badge">${esc(d)}</span>`), ...(it.graph ? [`<span class="badge">graphify</span>`] : [])];
+    return `<tr data-path="${p}">${head}<td>${it.branch ? esc(it.branch) : "—"}</td><td>${git}</td><td>${it.last ? esc(it.last) : "—"}</td><td>${docs.length ? docs.join(" ") : "—"}</td>${tail}</tr>`;
+  };
+  const draw = () => {
+    const box = $("#ctxbody");
+    if (!items.length) { box.innerHTML = `<div class="empty">Chưa có thư mục context nào</div>`; return; }
+    box.innerHTML = `<div class="card" style="padding:0;overflow-x:auto"><table id="ctxtable"><thead><tr><th>Thư mục</th><th>Nhánh</th><th>Git</th><th>Commit cuối</th><th>Tài liệu</th><th>Mô tả</th><th></th></tr></thead><tbody>${items.map(row).join("")}</tbody></table></div>`;
+    $$("input.ctx-desc", box).forEach((inp) => inp.addEventListener("input", () => { const it = items.find((x) => x.path === inp.dataset.path); if (it) it.description = inp.value; }));
+    $$("button.ctx-del", box).forEach((b) => b.addEventListener("click", () => { items = items.filter((x) => x.path !== b.dataset.path); draw(); }));
+  };
+  const load = async () => { items = (await api(base)).items || []; draw(); };
+  $("#ctx-save").addEventListener("click", async () => {
+    const btn = $("#ctx-save"); btn.disabled = true;
+    try {
+      await api(base, { method: "POST", body: { items: items.map((x) => ({ path: x.path, description: x.description || "" })) } });
+      toast("Đã lưu. Áp dụng từ lần gọi agent kế tiếp"); await load();
+    } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+  });
+  try { await load(); } catch (e) { $("#ctxbody").innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
 }
 
 // ---------- all-projects cost page (#/cost): GET /api/cost merges the cost of every project; filters like the per-project Chi phí page plus a project filter. Polls every 20 s. ----------

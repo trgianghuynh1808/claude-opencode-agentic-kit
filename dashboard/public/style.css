@@ -184,3 +184,12 @@ select { cursor: pointer; } optgroup { color: var(--dim); font-style: normal; }
 .doing { margin: 6px 0 8px 0; padding: 8px 12px; list-style: none; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; font-size: 13px; display: grid; gap: 4px; }
 .jobrow { border-top: 1px solid var(--line); padding: 10px 0 4px; margin-top: 8px; } .jobhead { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
 .agent4 .devgrid { grid-template-columns: 1fr; } .agent4 select { max-width: 100%; }
+/* Trang Context (#/p/<project>/context) */
+#ctxpage #ctxtable { width: 100%; border-collapse: collapse; font-size: 13px; }
+#ctxpage #ctxtable th { text-align: left; color: var(--dim); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#ctxpage #ctxtable td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; word-break: break-word; }
+#ctxpage #ctxtable td:nth-child(6) { min-width: 260px; width: 36%; }
+#ctxpage #ctxtable td:nth-child(6) input.ctx-desc { width: 100%; }
+#ctxpage #ctxtable tr.ctx-missing { background: #f2b84b0d; }
+#ctxpage #ctxtable tr.ctx-missing td:first-child b { color: var(--amber); }
+#ctxpage .ctx-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
