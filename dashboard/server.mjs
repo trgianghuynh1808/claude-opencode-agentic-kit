@@ -459,6 +459,10 @@ async function api(req, res, url) {
         return fs.createReadStream(file).pipe(res);
       }
       if (sub === "cost" && method === "GET") { const r = url.searchParams.get("range") || "7d"; const g = url.searchParams.get("agent") || "all"; return json(res, 200, await py(project, ["cost", ["24h", "7d", "30d", "all"].includes(r) ? r : "7d", ["planner", "dev", "techlead", "rest"].includes(g) ? g : "all"])); }
+      if (sub === "context" && method === "GET") return json(res, 200, await py(project, ["context"]));
+      if (sub === "context" && method === "POST") { const b = await bodyOf(req); if (!Array.isArray(b.items)) return fail(res, 400, "thiếu danh sách items"); return json(res, 200, await py(project, ["context-set"], JSON.stringify({ items: b.items }))); }
+      if (sub === "context/check" && method === "GET") return json(res, 200, await py(project, ["context-check", String(url.searchParams.get("path") || "")]));
+      if (sub === "context/subrepos" && method === "GET") return json(res, 200, await py(project, ["context-subrepos", String(url.searchParams.get("path") || "")]));
       if (sub === "plans" && method === "GET") return json(res, 200, await py(project, ["plans"]));
       if ((s = sub.match(/^plans\/(\d{8}-\d{6})$/)) && method === "GET") return json(res, 200, await py(project, ["plan-item", s[1]]));
       if (sub === "agents" && method === "GET") return json(res, 200, await py(project, ["agents"]));
