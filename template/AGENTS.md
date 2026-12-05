@@ -32,7 +32,7 @@ TODO: language/style rules taken from the existing code.
 
 ## Testing Rules
 
-- After each coding step, run the type/lint check and only the test command named in that step (see Commands). Do not run the whole suite per step, and do not design or add tests the plan does not ask for. If there are no specs yet, rely on the type check and note it in the task file.
+- After each coding step, run the type/lint check and only the test command named in that step (see Commands). Do not run the whole suite per step or at Verify (only the specs of the changed feature), and do not design or add tests the plan does not ask for. If there are no specs yet, rely on the type check and note it in the task file.
 - When tests fail, read `test-results/results.json` first (the Playwright JSON reporter writes it).
 - In "Test status", report every test case from the task file (T1, T2...) as PASS / FAIL / not written yet, not just an overall result.
 - When a plan step writes a spec, tick the matching test case in "Test cases" once the spec exists.

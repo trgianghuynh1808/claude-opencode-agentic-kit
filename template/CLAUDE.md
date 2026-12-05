@@ -35,7 +35,7 @@ After every hand-off, run the loop below on your own. Run long commands with the
    - exit 0 (done): go to step 2.
    - exit 2 (stuck): go to step 5.
 2. **Verify** at the depth of the task file's `Verify mode:` line (`light` if missing; skip for `none`; also skip if the task file already ends its Verify section with `VERIFY: PASS` from OpenCode):
-   - Run the whole e2e suite once and record each test case (T1, T2...) in "Test status".
+   - Run only the specs for the feature this task changed: the specs named in the task file's "Test cases" plus any spec changed in `git diff --name-only <base>...HEAD` (always pass spec file paths). **Never run the whole e2e suite** (`npx playwright test` with no files): on a real project it takes many minutes and overloads the machine. Record each test case (T1, T2...) in "Test status".
    - `light`: open the app with `playwright-cli` only for test cases a spec cannot check (visual/layout), one screenshot each; do not invent new scenarios; write a spec only to reproduce a bug you found.
    - `full`: also try up to 2 important edge scenarios and add specs for unchecked ones (max 3 new tests).
    - **Always one picture of the result (`light` and `full`, when the task changes something the user can see):** open the app and save at least one screenshot of the main changed screen as `.agents/screenshots/task-NN-<what>.png` (NN = the task number; the daemon attaches only files with that prefix to the report), even if the specs already pass. Specs that read DOM or state do not replace looking. If the change is not visible (logic, server, data) or Verify mode is `none`, skip it; if you could not take one, say why in the Verify section.
