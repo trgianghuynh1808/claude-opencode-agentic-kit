@@ -860,6 +860,8 @@ async function contextView(main, name) {
   const base = `/api/p/${encodeURIComponent(name)}/context`;
   main.innerHTML = `<div class="page" id="ctxpage" style="max-width:1240px"><div class="page-head"><h1>Context</h1><span class="badge">${esc(name)}</span></div>
     <div class="notice">Các thư mục này chỉ để đọc: agent không sửa tệp ở đó.</div>
+    <div class="ctx-tools"><button class="btn" id="ctx-add">＋ Thêm thư mục</button><button class="btn" id="ctx-addsub">＋ Thêm tất cả repo con</button></div>
+    <div id="ctxpanel" hidden></div>
     <div id="ctxbody"><div class="empty">đang tải…</div></div>
     <div class="ctx-bar"><button class="btn primary" id="ctx-save">Lưu</button><span class="dim" style="font-size:12px">Áp dụng từ lần gọi agent kế tiếp</span></div></div>`;
   let items = [];
@@ -867,6 +869,7 @@ async function contextView(main, name) {
     const p = esc(it.path);
     const head = `<td><b>${esc(it.name)}</b><br><code>${p}</code></td>`;
     const tail = `<td><input type="text" class="ctx-desc" data-path="${p}" value="${esc(it.description || "")}" placeholder="Mô tả ngắn cho agent"></td><td><button class="btn small ctx-del" data-path="${p}">Gỡ</button></td>`;
+    if (it.isNew) return `<tr class="ctx-newrow" data-path="${p}">${head}<td colspan="4"><span class="badge">mới, chưa lưu</span></td>${tail}</tr>`;
     if (it.missing) return `<tr class="ctx-missing" data-path="${p}">${head}<td colspan="4"><span class="badge bad">thư mục không còn tồn tại</span></td>${tail}</tr>`;
     const git = !it.git ? `<span class="dim">không phải git</span>` : it.dirty > 0 ? `<span class="chip warn">${esc(it.dirty)} file đang sửa dở</span>` : `<span class="badge ok">sạch</span>`;
     const docs = [...(it.docs || []).map((d) => `<span class="badge">${esc(d)}</span>`), ...(it.graph ? [`<span class="badge">graphify</span>`] : [])];
@@ -880,6 +883,58 @@ async function contextView(main, name) {
     $$("button.ctx-del", box).forEach((b) => b.addEventListener("click", () => { items = items.filter((x) => x.path !== b.dataset.path); draw(); }));
   };
   const load = async () => { items = (await api(base)).items || []; draw(); };
+  const norm = (p) => String(p || "").trim().replace(/\/+$/, "");
+  const baseName = (p) => { const n = norm(p); return n.slice(n.lastIndexOf("/") + 1) || n; };
+  const has = (p) => items.some((x) => norm(x.path) === norm(p));
+  const panel = $("#ctxpanel");
+  const closePanel = () => { panel.hidden = true; panel.innerHTML = ""; };
+  const showErr = (msg) => { const el = $("#ctx-err"); if (el) { el.className = msg ? "notice bad" : ""; el.textContent = msg || ""; } };
+  const openPanel = (mode) => {
+    const sub = mode === "sub";
+    panel.hidden = false;
+    panel.innerHTML = `<div class="ctx-form"><input type="text" id="ctx-path" placeholder="${sub ? "Thư mục cha, vd ~/projects" : "Đường dẫn tuyệt đối hoặc bắt đầu bằng ~"}" autocomplete="off"><button class="btn primary" id="${sub ? "ctx-find" : "ctx-ok"}">${sub ? "Tìm repo con" : "Kiểm tra và thêm"}</button><button class="btn" id="ctx-cancel">Hủy</button></div><div id="ctx-err"></div><div id="ctx-result"></div>`;
+    const inp = $("#ctx-path"); inp.focus();
+    $("#ctx-cancel").addEventListener("click", closePanel);
+    const go = $(sub ? "#ctx-find" : "#ctx-ok");
+    const run = sub ? findSubs : addOne;
+    go.addEventListener("click", () => run(go));
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); run(go); } });
+  };
+  const addOne = async (btn) => {
+    const p = $("#ctx-path").value.trim(); showErr("");
+    if (!p) { showErr("Hãy nhập đường dẫn thư mục"); return; }
+    if (has(p)) { showErr("Thư mục này đã có trong danh sách"); return; }
+    btn.disabled = true;
+    try {
+      const r = await api(`${base}/check?path=${encodeURIComponent(p)}`);
+      const path = norm(r.path || p);
+      if (has(path)) { showErr("Thư mục này đã có trong danh sách"); return; }
+      items.push({ path, name: baseName(path), description: "", isNew: true });
+      draw(); closePanel(); toast("Đã thêm vào bảng. Bấm Lưu để áp dụng");
+    } catch (e) { showErr(e.message); } finally { btn.disabled = false; }
+  };
+  const findSubs = async (btn) => {
+    const p = $("#ctx-path").value.trim(); showErr(""); $("#ctx-result").innerHTML = "";
+    if (!p) { showErr("Hãy nhập thư mục cha"); return; }
+    btn.disabled = true;
+    try {
+      const r = await api(`${base}/subrepos?path=${encodeURIComponent(p)}`);
+      const dirs = r.dirs || [], box = $("#ctx-result");
+      if (!dirs.length) { box.innerHTML = `<p class="dim" style="margin:8px 0 0">Không có repo con nào</p>`; return; }
+      box.innerHTML = `<div class="ctx-subs">${dirs.map((d) => { const off = has(d.path); return `<label class="${off ? "off" : ""}"><input type="checkbox" class="ctx-sub" data-path="${esc(d.path)}" ${off ? "disabled" : ""}><span><b>${esc(d.name)}</b> <code>${esc(d.path)}</code>${off ? ` <span class="dim">đã có</span>` : ""}</span></label>`; }).join("")}</div>
+        <div class="ctx-form" style="margin-top:10px"><button class="btn primary" id="ctx-ok" disabled>Thêm các mục đã chọn</button></div>`;
+      const ok = $("#ctx-ok"), boxes = $$("input.ctx-sub", box);
+      boxes.forEach((c) => c.addEventListener("change", () => { ok.disabled = !boxes.some((x) => x.checked); }));
+      ok.addEventListener("click", () => {
+        let n = 0;
+        for (const c of boxes) if (c.checked && !c.disabled && !has(c.dataset.path)) { const path = norm(c.dataset.path); items.push({ path, name: baseName(path), description: "", isNew: true }); n++; }
+        if (!n) return;
+        draw(); closePanel(); toast(`Đã thêm ${n} thư mục vào bảng. Bấm Lưu để áp dụng`);
+      });
+    } catch (e) { showErr(e.message); } finally { btn.disabled = false; }
+  };
+  $("#ctx-add").addEventListener("click", () => openPanel("one"));
+  $("#ctx-addsub").addEventListener("click", () => openPanel("sub"));
   $("#ctx-save").addEventListener("click", async () => {
     const btn = $("#ctx-save"); btn.disabled = true;
     try {
