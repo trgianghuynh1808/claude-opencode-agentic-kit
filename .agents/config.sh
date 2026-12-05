@@ -5,9 +5,9 @@
 # Lưu ý với gói ChatGPT: gpt-5.4, gpt-5.4-mini, gpt-5.5 KHÔNG dùng được ("not supported when using Codex with a ChatGPT account"),
 # bước sẽ lỗi sau 2 giây rồi leo sang model kế tiếp. Dùng gpt-5.6-*, gpt-6-*, gpt-6.1-*, gpt-6.2-*; thử bằng: opencode run --model <id> "ok"
 MODELS=(
-  "openai/gpt-5.6-sol"   # [dễ]
-  "openai/gpt-6.2-sol"               # [vừa]
-  "openai/gpt-6.2-astra"         # [khó]
+  "anthropic/claude-haiku-5-5"   # [dễ]
+  "anthropic/claude-sonnet-5-5"               # [vừa]
+  "anthropic/claude-sonnet-5-5"         # [khó]
 )
 
 # (Tùy chọn) Mức [vừa] chọn model theo thư mục của file đầu tiên trong bước: "tiền tố=model".
