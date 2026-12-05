@@ -819,6 +819,47 @@ def cmd_dev_set(payload):
     return cmd_config_sh_write(text)
 
 
+def agent_activity():
+    """What each of the four agents is doing right now, from the board: {manager|planner|dev|techlead: {status, items:[{id, text}]}}."""
+    lines = ro.read_board()
+    now = now_ts()
+    env = ro.read_env()
+    auto = env.get("AUTO_MODE") == "true"
+    work = {"manager": [], "planner": [], "dev": [], "techlead": []}
+    for t in ro.tasks(lines):
+        if t["done"] or t["state"] in ("cancelled", "shipped", "done"):
+            continue
+        v = view_of(t, lines, now)
+        st, tid, title = t["state"], t["id"], short_title(t["title"])
+        if st == "splitting":
+            work["planner"].append({"id": tid, "text": "tách yêu cầu dài thành task"})
+        elif st in ("planning", "revise"):
+            work["planner"].append({"id": tid, "text": "sửa plan theo góp ý" if st == "revise" else "đang lên plan"})
+        elif st == "plan_ready":
+            work["manager"].append({"id": tid, "text": "duyệt plan"})
+        elif st == "approved":
+            work["manager"].append({"id": tid, "text": "giao việc cho Dev"})
+        elif st == "in_progress":
+            if v["stage"] == "verify":
+                work["techlead"].append({"id": tid, "text": "verify, review, merge"})
+            else:
+                n = f" · bước {v['steps_done']}/{v['steps_total']}" if v["steps_total"] else ""
+                work["dev"].append({"id": tid, "text": "đang viết code" + n})
+    waiting = [{"id": t["id"], "text": "chờ bạn" + (" duyệt plan" if t["state"] == "awaiting_plan" else " trả lời" if t["state"] == "needs_info" else "")}
+               for t in ro.tasks(lines) if not t["done"] and t["state"] in ("awaiting_plan", "needs_info")]
+    out = {}
+    for k, items in work.items():
+        if k == "manager":
+            items = items + waiting
+        out[k] = {"status": "working" if items else ("idle" if auto else "paused"), "items": items}
+    out["auto_mode"] = auto
+    return out
+
+
+def short_title(t):
+    return (t or "")[:60]
+
+
 def cmd_agents():
     env = ro.read_env()
     until = env.get("ENGINES_UNTIL", "")
@@ -844,7 +885,7 @@ def cmd_agents():
     # the daemon of a room that has not been upgraded only knows the plan switch: the other roles would be set but never used
     loop = read("scripts/manager-loop.sh")
     supports_all = "role_key()" in loop
-    return {"roles": roles, "until": until, "expired": expired, "days_left": days_left, "today": today.isoformat(), "claude_models": CLAUDE_MODELS,
+    return {"roles": roles, "activity": agent_activity(), "until": until, "expired": expired, "days_left": days_left, "today": today.isoformat(), "claude_models": CLAUDE_MODELS,
             "daemon_supports_all_roles": supports_all, "kit_version": read(f"{AG}/kit-version").strip(),
             "dev": parse_dev(), "plan_approval": env.get("PLAN_APPROVAL", "auto")}
 

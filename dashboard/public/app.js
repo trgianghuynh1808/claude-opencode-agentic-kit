@@ -492,116 +492,101 @@ async function newProjectView(main) {
 
 // ---------- agents: which method (Claude Code / OpenCode) and which model each agent runs on ----------
 const ENGINE_NAME = { claude: "Claude Code", opencode: "OpenCode" };
+const PROV_NAME = { "claude-code": "Claude Code", anthropic: "Claude API (key)", openai: "OpenAI", "opencode-go": "OpenCode Go", deepseek: "DeepSeek" };
+const provName = (p) => PROV_NAME[p] || p;
+const AGENT_INFO = {
+  manager: { icon: "🧭", name: "Manager", desc: "Trông phòng: nhận tin Telegram, duyệt plan, giao việc. Gần như toàn bộ là code thường, chỉ vài lượt nhỏ dùng AI." },
+  planner: { icon: "📝", name: "Planner", desc: "Đọc code rồi lên plan, sửa plan theo góp ý, tách việc dài thành nhiều task và trả lời /plan." },
+  dev: { icon: "⌨️", name: "Dev", desc: "Viết code từng bước của plan bằng OpenCode. Bước nào chưa xong sẽ leo thang dễ → vừa → khó, quá khó thì giao Tech Lead." },
+  techlead: { icon: "🛠", name: "Tech Lead", desc: "Kiểm tra việc Dev vừa làm (typecheck, test, mở trình duyệt), review diff rồi squash merge vào staging." },
+};
 async function agentsView(main, name) {
   const base = `/api/p/${encodeURIComponent(name)}`;
-  let A = null, models = [], lastSig = "", panel = null, tests = {};
-  main.innerHTML = `<div class="page" style="max-width:1100px"><div class="page-head"><h1>Agents</h1><span class="badge">${esc(name)}</span></div><div id="ag"></div></div>`;
+  let A = null, models = [], lastSig = "", tests = {};
+  main.innerHTML = `<div class="page" style="max-width:1180px"><div class="page-head"><h1>Agents</h1><span class="badge">${esc(name)}</span><span class="grow"></span><a class="btn small" href="#/p/${encodeURIComponent(name)}/cost">💰 Xem chi phí</a></div><div id="ag"></div></div>`;
   const root = $("#ag");
-  const ocOptions = (cur) => {   // OpenCode models grouped by provider, openai first
-    const byProv = {}; for (const m of models) (byProv[m.split("/")[0]] ||= []).push(m);
-    const provs = Object.keys(byProv).sort((a, b) => (a === "openai" ? -1 : b === "openai" ? 1 : a.localeCompare(b)));
+  const provs = () => {   // providers that OpenCode can reach, then Claude Code
+    const set = [...new Set(models.map((m) => m.split("/")[0]))].sort((a, b) => (a === "anthropic" ? -1 : b === "anthropic" ? 1 : a === "openai" ? -1 : b === "openai" ? 1 : a.localeCompare(b)));
+    return ["claude-code", ...set];
+  };
+  const provOptions = (cur) => provs().map((p) => `<option value="${esc(p)}" ${p === cur ? "selected" : ""}>${esc(provName(p))}</option>`).join("");
+  const modelsOf = (p) => models.filter((m) => m.startsWith(p + "/"));
+  const modelOptions = (prov, cur) => {   // only the chosen provider's models; a saved model that vanished is still shown
+    const list = prov === "claude-code" ? A.claude_models : modelsOf(prov).map((m) => m.slice(prov.length + 1));
+    const all = cur && !list.includes(cur) ? [...list, cur] : list;
+    return all.map((m) => `<option value="${esc(m)}" ${m === (cur || "") ? "selected" : ""}>${m || "mặc định của Claude Code"}</option>`).join("");
+  };
+  const fullOptions = (cur) => {   // Dev: every model with its provider in the label
     const known = models.includes(cur);
-    return (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)} (không còn trong danh sách)</option>` : "") +
-      provs.map((p) => `<optgroup label="${esc(p)}">${byProv[p].map((m) => `<option value="${esc(m)}" ${m === cur ? "selected" : ""}>${esc(m.slice(p.length + 1))}</option>`).join("")}</optgroup>`).join("");
+    return (cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)} (không còn trong danh sách)</option>` : "") + models.map((m) => `<option value="${esc(m)}" ${m === cur ? "selected" : ""}>${esc(m)}</option>`).join("");
   };
-  const ccOptions = (cur, dflt) => {
-    const list = A.claude_models.includes(cur) || !cur ? A.claude_models : [...A.claude_models, cur];
-    return list.map((m) => `<option value="${esc(m)}" ${m === (cur || "") ? "selected" : ""}>${m ? esc(m) : `mặc định (${esc(dflt || "theo claude")})`}</option>`).join("");
-  };
-  const firstOpenAI = () => models.find((m) => m.startsWith("openai/")) || models[0] || "";
   const save = async (changes, okMsg) => {
     try { const r = await api(`${base}/agents`, { method: "POST", body: { changes } }); if (!r.ok) throw new Error(r.error); toast(okMsg || "Đã lưu"); }
     catch (e) { toast(e.message, true); }
     await load(true);
   };
-  const summary = () => {
-    const on = A.roles.filter((r) => r.runs_on === "opencode");
-    if (!on.length) return `<div class="notice ok"><b>Đang chạy hoàn toàn bằng Claude Code.</b> Dev vẫn là OpenCode (viết code), nhưng không có agent nào dùng OpenAI.</div>`;
-    const list = on.map((r) => `<li><b>${esc(r.title)}</b>: OpenCode · <code>${esc(r.runs_model)}</code></li>`).join("");
-    const until = A.until ? (A.expired ? "" : `<p style="margin:6px 0 0">Dùng OpenAI đến hết ngày <b>${esc(A.until)}</b> (còn ${A.days_left} ngày). Sau đó mọi agent <b>tự quay về Claude Code</b>.</p>`) : `<p style="margin:6px 0 0" class="dim">Chưa đặt ngày hết hạn: các agent ở trên sẽ chạy bằng OpenAI cho đến khi bạn đổi lại.</p>`;
-    return `<div class="notice"><b>Đang dùng OpenAI cho:</b><ul style="margin:6px 0 0 18px">${list}</ul>${until}</div>`;
+  const oldDaemon = () => (A.daemon_supports_all_roles ? "" : `<div class="notice bad"><b>Phòng này đang chạy bản kit cũ</b> (<code>${esc(A.kit_version || "?")}</code>): chỉ việc <b>lên plan</b> có công tắc OpenCode. Hãy chạy <code>kit upgrade</code> để các vai còn lại có hiệu lực.</div>`);
+  const status = (k) => {
+    const a = A.activity[k];
+    if (a.status === "working") return `<span class="badge s-in_progress" title="Việc đang làm">● đang làm</span>`;
+    return a.status === "idle" ? `<span class="badge ok">○ rảnh</span>` : `<span class="badge">⏸ tạm dừng (chế độ tự động tắt)</span>`;
   };
-  const oldDaemon = () => (A.daemon_supports_all_roles ? "" : `<div class="notice bad"><b>Phòng này đang chạy bản kit cũ</b> (<code>${esc(A.kit_version || "?")}</code>): chỉ việc <b>lên plan</b> có công tắc OpenCode. Các vai còn lại (verify/review/merge, hỏi đáp, Manager) sẽ được lưu nhưng <b>chưa có tác dụng</b>, và ngày hết hạn chưa được áp dụng. Nâng cấp bằng <code>kit upgrade ${esc(name)}</code> hoặc nút Upgrade ở trang <a href="#/p/${encodeURIComponent(name)}/config">Config</a> khi phòng rảnh.</div>`);
-  const expiredBanner = () => (A.until && A.expired ? `<div class="notice bad"><b>Đã qua hạn OpenAI (${esc(A.until)}).</b> Các agent đang chạy bằng Claude Code dù thiết lập bên dưới còn ghi OpenCode. <button class="btn small" id="clearuntil">Xoá ngày hết hạn</button> hoặc chọn <b>Quay lại Claude Code</b>.</div>` : "");
-  const presets = () => `<div class="card" style="margin-bottom:14px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b style="margin-right:6px">Chuyển nhanh</b>
-      <button class="btn primary" data-preset="claude" title="Tất cả agent về Claude Code, xoá ngày hết hạn. Model OpenCode bạn đã chọn vẫn được giữ để lần sau bật lại.">⟲ Quay lại Claude Code</button>
-      <button class="btn" data-preset="openai-plan" title="Chỉ việc lên plan chạy bằng OpenAI (cách đang dùng)">OpenAI: chỉ lên plan</button>
-      <button class="btn" data-preset="openai-techlead" title="Lên plan, verify/review/merge và hỏi đáp /plan chạy bằng OpenAI. Giảm mạnh quota Claude.">OpenAI: cả Tech Lead</button>
-      <button class="btn" data-preset="openai-all" title="Cả các lượt AI của Manager">OpenAI: tất cả</button></div>
-    <div id="presetpanel">${panel ? presetForm() : ""}</div></div>`;
-  const presetForm = () => {
-    const d = new Date(A.today + "T00:00:00"); d.setDate(d.getDate() + 30); const def = d.toISOString().slice(0, 10);
-    return `<div class="presetform"><b>${esc(panel.label)}</b><div class="prow2"><label>Model OpenAI<select id="pmodel">${ocOptions(panel.model || firstOpenAI())}</select></label>
-      <label>Dùng đến hết ngày <small>(sau đó tự về Claude Code)</small><input type="date" id="puntil" value="${esc(A.until && !A.expired ? A.until : def)}" min="${esc(A.today)}"></label>
-      <label class="check" style="align-self:end"><input type="checkbox" id="pnountil"> không đặt hạn</label></div>
-      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn primary" id="papply">Áp dụng</button><button class="btn" id="pcancel">Hủy</button></div></div>`;
+  const doing = (k) => {
+    const a = A.activity[k];
+    return a.items.length ? `<ul class="doing">${a.items.map((x) => `<li><a href="#/p/${encodeURIComponent(name)}/t/${esc(x.id)}"><b>${esc(x.id)}</b></a> ${esc(x.text)}</li>`).join("")}</ul>` : `<div class="dim" style="font-size:13px;margin:8px 0">${a.status === "paused" ? "Chưa làm gì: bật chế độ tự động để phòng nhận việc." : "Chưa có việc nào cho agent này."}</div>`;
   };
-  const roleCard = (r) => {
-    const oc = r.engine === "opencode", t = tests[r.key];
-    const u = r.usage_7d;
-    return `<div class="card agcard"><div class="aghead"><div><span class="agname">${esc(r.agent)}</span> <b>${esc(r.title)}</b> ${r.readonly ? '<span class="chip" title="Chạy bằng OpenCode vẫn bị khoá quyền ghi và chạy lệnh">chỉ đọc</span>' : ""}</div>
-        <span class="badge ${r.runs_on === "opencode" ? "s-in_progress" : "ok"}" title="Phương thức đang thực sự dùng">đang chạy: ${esc(ENGINE_NAME[r.runs_on])} · ${esc(r.runs_model)}</span></div>
-      <p class="dim" style="margin:2px 0 10px">${esc(r.desc)}</p>
-      <div class="agrow"><label>Phương thức<select data-eng="${r.key}"><option value="claude" ${oc ? "" : "selected"}>Claude Code</option><option value="opencode" ${oc ? "selected" : ""}>OpenCode</option></select></label>
-        <label>Model ${oc ? "OpenCode" : "Claude"}<select data-model="${r.key}">${oc ? ocOptions(r.opencode_model) : ccOptions(r.claude_model, r.claude_default)}</select></label>
-        ${oc ? `<button class="btn small" data-test="${r.key}" ${t === "..." ? "disabled" : ""} title="Gửi một câu hỏi một từ tới model này để biết đã kết nối chưa">${t === "..." ? "đang thử…" : "Thử model"}</button>` : ""}</div>
-      ${t && t !== "..." ? `<div class="chip ${t.ok ? "gh" : "warn"}" style="margin-top:8px;white-space:normal">${t.ok ? `✔ phản hồi sau ${(t.ms / 1000).toFixed(1)}s: “${esc(t.reply)}” (${t.tokens} token)` : `✘ ${esc(t.error)}`}</div>` : ""}
-      <div class="dim" style="margin-top:8px;font-size:12px">7 ngày qua: ${u.claude} lượt Claude, ${u.opencode} lượt OpenCode · ${fmtNum(u.tokens)} token${u.cost ? ` · Claude ≈ $${u.cost} (giá API)` : ""}</div></div>`;
+  // one AI job of an agent: provider, model, test
+  const jobRow = (r, label) => {
+    const oc = r.engine === "opencode" && r.opencode_model;
+    const prov = oc ? r.opencode_model.split("/")[0] : "claude-code", cur = oc ? r.opencode_model.slice(prov.length + 1) : r.claude_model;
+    const t = tests[r.key], u = r.usage_7d;
+    return `<div class="jobrow"><div class="jobhead"><b>${esc(label)}</b>${r.readonly ? ' <span class="chip" title="Dù chạy bằng OpenCode vẫn bị khoá quyền ghi và chạy lệnh">chỉ đọc</span>' : ""}
+        <span class="dim" style="font-size:12px;margin-left:auto">7 ngày: ${u.claude + u.opencode} lượt · ${fmtNum(u.tokens)} token${u.cost ? ` · ≈ $${u.cost}` : ""}</span></div>
+      <div class="agrow"><label>Provider<select data-prov="${r.key}">${provOptions(prov)}</select></label>
+        <label>Model<select data-model="${r.key}" data-p="${esc(prov)}">${modelOptions(prov, cur)}</select></label>
+        ${prov !== "claude-code" ? `<button class="btn small" data-test="${r.key}" ${t === "..." ? "disabled" : ""} title="Gửi một câu hỏi một từ tới model này để biết đã kết nối chưa">${t === "..." ? "đang thử…" : "Thử model"}</button>` : ""}</div>
+      ${prov === "claude-code" && !cur ? `<div class="dim" style="font-size:12px;margin-top:4px">Đang theo model mặc định (${esc(r.claude_default || "của Claude Code")}).</div>` : ""}
+      ${t && t !== "..." ? `<div class="chip ${t.ok ? "gh" : "warn"}" style="margin-top:8px;white-space:normal">${t.ok ? `✔ phản hồi sau ${(t.ms / 1000).toFixed(1)}s: “${esc(t.reply)}” (${t.tokens} token)` : `✘ ${esc(t.error)}`}</div>` : ""}</div>`;
   };
-  const devCard = () => {
+  const role = (k) => A.roles.find((x) => x.key === k);
+  const shell = (k, body) => `<div class="card agcard agent4" data-agent="${k}"><div class="aghead"><div><span class="agicon">${AGENT_INFO[k].icon}</span> <span class="agname">${AGENT_INFO[k].name}</span></div>${status(k)}</div>
+      <p class="dim" style="margin:2px 0 6px;font-size:13px">${esc(AGENT_INFO[k].desc)}</p>${doing(k)}${body}</div>`;
+  const devBody = () => {
     const d = A.dev;
-    if (!d.exists) return `<div class="card"><b>Dev (OpenCode viết code)</b><p class="dim">Project chưa có <code>.agents/config.sh</code>.</p></div>`;
-    return `<div class="card agcard"><div class="aghead"><div><span class="agname">Dev</span> <b>Viết code từng bước</b></div><span class="badge ok">luôn chạy bằng OpenCode</span></div>
-      <p class="dim" style="margin:2px 0 10px">Model theo độ khó của từng bước plan. Bước chưa xong sẽ <b>leo thang</b> dễ → vừa → khó; quá khó thì chuyển Tech Lead. Lưu vào <code>.agents/config.sh</code>.</p>
-      <div class="devgrid">${d.labels.map((l, i) => `<label>Bước [${esc(l)}]<select data-devmodel="${i}">${ocOptions(d.models[i] || "")}</select></label>`).join("")}</div>
-      <h4 style="margin:14px 0 6px;font-size:12px;color:var(--dim)">Bước [vừa] theo thư mục của file đầu tiên trong bước</h4>
-      <div id="rules">${d.rules.map((r, i) => `<div class="rulerow"><input type="text" data-rpre="${i}" value="${esc(r.prefix)}" placeholder="client/" spellcheck="false"><select data-rmod="${i}">${ocOptions(r.model)}</select><button class="btn small danger" data-rdel="${i}" title="Xoá quy tắc">✕</button></div>`).join("") || '<div class="dim">Chưa có quy tắc: bước [vừa] luôn dùng model [vừa] ở trên.</div>'}</div>
-      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn small" id="raddbtn">＋ Thêm quy tắc</button><span class="grow" style="flex:1"></span><button class="btn primary" id="devsave">Lưu model Dev</button></div></div>`;
+    if (!d.exists) return `<p class="dim">Project chưa có <code>.agents/config.sh</code>.</p>`;
+    return `<div class="jobrow"><div class="jobhead"><b>Model theo độ khó của bước</b><span class="dim" style="font-size:12px;margin-left:auto">luôn chạy bằng OpenCode</span></div>
+      <div class="devgrid">${d.labels.map((l, i) => `<label>Bước [${esc(l)}]<select data-devmodel="${i}">${fullOptions(d.models[i] || "")}</select></label>`).join("")}</div>
+      <h4 style="margin:12px 0 6px;font-size:12px;color:var(--dim)">Bước [vừa] theo thư mục của file đầu tiên trong bước</h4>
+      <div id="rules">${d.rules.map((r, i) => `<div class="rulerow"><input type="text" data-rpre="${i}" value="${esc(r.prefix)}" placeholder="client/" spellcheck="false"><select data-rmod="${i}">${fullOptions(r.model)}</select><button class="btn small danger" data-rdel="${i}" title="Xoá quy tắc">✕</button></div>`).join("") || '<div class="dim" style="font-size:12px">Chưa có quy tắc: mọi bước [vừa] dùng model [vừa] ở trên.</div>'}</div>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn small" id="raddbtn">＋ Thêm quy tắc</button><span style="flex:1"></span><button class="btn primary" id="devsave">Lưu model Dev</button></div></div>`;
   };
-  const claudeDefaults = () => `<div class="card"><b>Model Claude mặc định</b><p class="dim" style="margin:2px 0 10px">Dùng cho vai chạy bằng Claude Code mà chưa chọn model Claude riêng. Đổi ở đây là đổi cho mọi vai Tech Lead (hoặc Manager) đang để “mặc định”.</p>
-    <div class="agrow"><label>Tech Lead<select data-cdef="MODEL_TECHLEAD">${ccOptions(A.roles[0].claude_default, "theo claude")}</select></label><label>Manager<select data-cdef="MODEL_MANAGER">${ccOptions(A.roles[3].claude_default, "theo claude")}</select></label></div></div>`;
   const draw = () => {
     const y = main.scrollTop;
-    root.innerHTML = oldDaemon() + summary() + expiredBanner() + presets() + `<div class="agrid">${A.roles.map(roleCard).join("")}</div>` + `<div class="agrid">${devCard()}${claudeDefaults()}</div>
-      <div class="notice" style="margin-top:14px"><b>Cách hoạt động.</b> Mỗi lượt gọi agent đọc thiết lập này lúc chạy, nên đổi xong có hiệu lực ở lượt kế tiếp, không cần restart (cần <code>kit upgrade</code> một lần để phòng có bản mới nhất). Nếu OpenCode lỗi hoặc im quá lâu (lên plan 10 phút, verify 60 phút) thì lượt đó <b>tự chạy bằng Claude</b>. Qua ngày hết hạn thì mọi agent về Claude Code và bạn được báo qua Telegram.</div>`;
+    root.innerHTML = oldDaemon() + `<div class="agrid4">${shell("manager", jobRow(role("MANAGER"), "Các lượt AI của Manager"))}${shell("planner", jobRow(role("PLAN"), "Lên plan, sửa plan, tách task") + jobRow(role("ASK"), "Hỏi đáp /plan"))}
+      ${shell("dev", devBody())}${shell("techlead", jobRow(role("FINISH"), "Verify, review, merge"))}</div>
+      <div class="notice" style="margin-top:14px"><b>Cách hoạt động.</b> Mỗi lượt gọi agent đọc thiết lập này lúc chạy, nên đổi xong có hiệu lực ở lượt kế tiếp, không cần restart. Nếu OpenCode lỗi hoặc không có model, lượt đó tự rơi về Claude Code. Key của provider được giữ trong OpenCode (<code>opencode auth login</code>), không nằm ở đây.</div>`;
     main.scrollTop = y; wire();
   };
   const wire = () => {
-    $$("[data-eng]", root).forEach((el) => el.addEventListener("change", () => {
-      const k = el.dataset.eng, r = A.roles.find((x) => x.key === k);
-      if (el.value === "opencode") { const m = r.opencode_model || A.roles.map((x) => x.opencode_model).find(Boolean) || firstOpenAI(); save({ [`${k}_ENGINE`]: "opencode", [`${k}_MODEL`]: m }, `${r.title}: chạy bằng OpenCode · ${m}`); }
-      else save({ [`${k}_ENGINE`]: "claude" }, `${r.title}: chạy bằng Claude Code`);
+    $$("[data-prov]", root).forEach((el) => el.addEventListener("change", () => {
+      const k = el.dataset.prov, r = A.roles.find((x) => x.key === k), p = el.value;
+      if (p === "claude-code") return save({ [`${k}_ENGINE`]: "claude" }, `${r.title}: chạy bằng Claude Code`);
+      const list = modelsOf(p); if (!list.length) return toast(`Provider ${provName(p)} chưa có model nào trong OpenCode`, true);
+      const want = (r.opencode_model || "").split("/")[1] || "", pick = list.find((m) => m.endsWith("/" + want)) || list.find((m) => /sonnet|sol/.test(m)) || list[0];
+      save({ [`${k}_ENGINE`]: "opencode", [`${k}_MODEL`]: pick }, `${r.title}: ${provName(p)} · ${pick.slice(p.length + 1)}`);
     }));
-    $$("[data-model]", root).forEach((el) => el.addEventListener("change", () => { const k = el.dataset.model, r = A.roles.find((x) => x.key === k); save({ [r.engine === "opencode" ? `${k}_MODEL` : `${k}_CLAUDE_MODEL`]: el.value }, `${r.title}: model ${el.value || "mặc định"}`); }));
-    $$("[data-cdef]", root).forEach((el) => el.addEventListener("change", () => save({ [el.dataset.cdef]: el.value }, "Đã lưu model mặc định")));
+    $$("[data-model]", root).forEach((el) => el.addEventListener("change", () => {
+      const k = el.dataset.model, r = A.roles.find((x) => x.key === k), p = el.dataset.p;
+      save({ [p === "claude-code" ? `${k}_CLAUDE_MODEL` : `${k}_MODEL`]: p === "claude-code" ? el.value : `${p}/${el.value}` }, `${r.title}: model ${el.value || "mặc định"}`);
+    }));
     $$("[data-test]", root).forEach((el) => el.addEventListener("click", async () => {
       const k = el.dataset.test, r = A.roles.find((x) => x.key === k); tests[k] = "..."; draw();
       try { tests[k] = await api(`${base}/agents/test`, { method: "POST", body: { model: r.opencode_model } }); } catch (e) { tests[k] = { ok: false, error: e.message }; }
       draw();
     }));
-    $$("[data-preset]", root).forEach((el) => el.addEventListener("click", async () => {
-      const id = el.dataset.preset;
-      if (id === "claude") {
-        if (!confirm("Chuyển TẤT CẢ agent về Claude Code và xoá ngày hết hạn OpenAI?\nModel OpenCode bạn đã chọn vẫn được giữ để lần sau bật lại.")) return;
-        try { const r = await api(`${base}/agents/preset`, { method: "POST", body: { preset: id } }); if (!r.ok) throw new Error(r.error); toast(r.summary); } catch (e) { toast(e.message, true); }
-        return load(true);
-      }
-      panel = { id, label: el.textContent.trim(), model: A.roles.map((x) => x.opencode_model).find(Boolean) || "" }; draw();
-    }));
-    const apply = $("#papply", root);
-    if (apply) {
-      $("#pcancel", root).addEventListener("click", () => { panel = null; draw(); });
-      apply.addEventListener("click", async () => {
-        const until = $("#pnountil", root).checked ? "" : $("#puntil", root).value;
-        try { const r = await api(`${base}/agents/preset`, { method: "POST", body: { preset: panel.id, model: $("#pmodel", root).value, until } }); if (!r.ok) throw new Error(r.error); toast(r.summary); panel = null; } catch (e) { toast(e.message, true); }
-        load(true);
-      });
-    }
-    const cu = $("#clearuntil", root); if (cu) cu.addEventListener("click", () => save({ ENGINES_UNTIL: "" }, "Đã xoá ngày hết hạn"));
-    // Dev: several fields, one save
     const rules = () => $$(".rulerow", root).map((row) => ({ prefix: $("input", row).value.trim(), model: $("select", row).value }));
     $$("[data-rdel]", root).forEach((el) => el.addEventListener("click", () => { A.dev.rules = rules().filter((_, i) => i !== Number(el.dataset.rdel)); draw(); }));
-    const add = $("#raddbtn", root); if (add) add.addEventListener("click", () => { A.dev.rules = [...rules(), { prefix: "", model: A.dev.models[1] || firstOpenAI() }]; draw(); });
+    const add = $("#raddbtn", root); if (add) add.addEventListener("click", () => { A.dev.rules = [...rules(), { prefix: "", model: A.dev.models[1] || models[0] || "" }]; draw(); });
     const sv = $("#devsave", root);
     if (sv) sv.addEventListener("click", async () => {
       try { const r = await api(`${base}/agents/dev`, { method: "POST", body: { models: $$("[data-devmodel]", root).map((x) => x.value), rules: rules().filter((x) => x.prefix) } }); if (!r.ok) throw new Error(r.error); toast("Đã lưu model Dev. Áp dụng ở lần chạy OpenCode kế tiếp."); } catch (e) { toast(e.message, true); }
@@ -615,7 +600,6 @@ async function agentsView(main, name) {
   catch (e) { root.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; return; }
   livePage(name, (t) => { if (has(t, "config", "board") && !root.contains(document.activeElement)) quiet(load()); });
 }
-
 // ---------- analyze: criteria computed from the logs, as charts. The only page that long-polls (the server holds the request until the logs change). ----------
 const KIND_NAME = { plan: "Lên plan", verify: "Verify, review, merge", ask: "Hỏi đáp /plan", split: "Tách task", other: "Việc khác" };
 const prettyKey = (k) => k.replace(/^claude:/, "Claude · ").replace(/^opencode:/, "OpenCode · ").replace(/:\?$/, "");
