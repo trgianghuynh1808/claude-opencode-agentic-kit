@@ -222,7 +222,11 @@ run_claude() { # vai(manager|techlead|planner) prompt [nhãn]
     esac
     case "$key" in FINISH) tmo="${FINISH_TIMEOUT:-3600}" ;; MANAGER) tmo="${MANAGER_TIMEOUT:-300}" ;; *) tmo="${PLAN_TIMEOUT:-600}" ;; esac
     # Chế độ chỉ đọc (/plan, Manager không công cụ): OpenCode không có cờ --tools, nên tắt quyền ghi và chạy lệnh
-    [[ -n "${RC_TOOLS+x}" ]] && envp=(env 'OPENCODE_PERMISSION={"edit":"deny","bash":"deny"}')
+    # .agents/room.env matches OpenCode's default "*.env" read rule (ask), and a headless run auto-rejects the ask, which ENDS the turn with an
+    # empty answer. The file holds no secrets (ports, models, topic id), so allow reading it explicitly.
+    local ocperm='{"read":{"*room.env":"allow"}}'
+    [[ -n "${RC_TOOLS+x}" ]] && ocperm='{"edit":"deny","bash":"deny","read":{"*room.env":"allow"}}'
+    envp=(env "OPENCODE_PERMISSION=$ocperm")
     local full="$2"; [[ -n "$pre" ]] && full="$pre"$'\n\n'"$2"
     with_timeout "$tmo" ${envp[@]+"${envp[@]}"} opencode run --model "$oc_model" --format json "$full" </dev/null >"$stream" 2>>"$LOGDIR/$role.err"; crc=$?
     CALL_T0="$t0" python3 "$OPS" tools-live "$role" "$label" "$stream" "$st" flush >/dev/null 2>&1

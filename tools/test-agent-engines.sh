@@ -59,14 +59,14 @@ check "tách việc đi cùng công tắc PLAN"                                 
 reset; FINISH_ENGINE=opencode; FINISH_MODEL=openai/gpt-fin
 run_claude techlead "verify đi" "T01 verify, review, merge" >/dev/null 2>&1
 check "FINISH: verify, review, merge chạy opencode, prompt dẫn nhập nhắc luật verify/merge" '[[ "$(n_calls opencode)" == 1 ]] && grep -q "opencode|run --model openai/gpt-fin .*luật verify, review và merge" "$KT/calls"'
-check "FINISH không bị chặn quyền ghi/chạy lệnh (cần merge, test)"                '! grep -q "perm={" "$KT/calls"'
+check "FINISH không bị chặn quyền ghi/chạy lệnh (cần merge, test), chỉ thêm quyền đọc room.env"                '! grep -q "\"edit\":\"deny\"" "$KT/calls" && grep -q "perm={\"read\":{\"\*room.env\":\"allow\"}}" "$KT/calls"'
 run_claude techlead "lập plan" "T01 lên plan" >/dev/null 2>&1
 check "FINISH không kéo plan theo: plan vẫn là Claude"                            '[[ "$(n_calls claude)" == 1 ]]'
 
 reset; ASK_ENGINE=opencode; ASK_MODEL=openai/gpt-ask; RC_TOOLS="Read,Grep,Glob"
 run_claude techlead "câu hỏi" "plan: tìm hiểu" >/dev/null 2>&1
 check "ASK: hỏi đáp /plan chạy opencode"                                           '[[ "$(n_calls opencode)" == 1 && "$(n_calls claude)" == 0 ]]'
-check "ASK vẫn CHỈ ĐỌC: quyền edit và bash bị tắt, không có prompt luật lên plan"    'grep -q "perm={\"edit\":\"deny\",\"bash\":\"deny\"}" "$KT/calls" && ! grep -q "luật lên plan" "$KT/calls"'
+check "ASK vẫn CHỈ ĐỌC: quyền edit và bash bị tắt, không có prompt luật lên plan"    'grep -q "perm={\"edit\":\"deny\",\"bash\":\"deny\",\"read\":{\"\*room.env\":\"allow\"}}" "$KT/calls" && ! grep -q "luật lên plan" "$KT/calls"'
 
 reset; MANAGER_ENGINE=opencode; MANAGER_MODEL=openai/gpt-mgr; RC_TOOLS=""
 run_claude manager "tổng hợp" "plan: tổng hợp" >/dev/null 2>&1
