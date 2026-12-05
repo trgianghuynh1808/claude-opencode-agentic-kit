@@ -47,7 +47,7 @@ E="$T/existing"; gitinit "$E"; echo '{"devDependencies":{"vite":"5"}}' > "$E/pac
 git -C "$E" add -A && git -C "$E" commit -qm init
 K add "$E" --topic 24 --port 5173 --no-start --yes --agents >/dev/null
 check "keeps the project's own CLAUDE.md text" 'grep -q CLAUDE_EXISTING_RULES "$E/CLAUDE.md"'
-check "adds the AUTO_MODE section"             'grep -q "^## AUTO_MODE" "$E/CLAUDE.md"'
+check "leaves the project's own CLAUDE.md without AUTO_MODE (rules live in .agents/WORKFLOW.md)" '! grep -q "^## AUTO_MODE" "$E/CLAUDE.md" && grep -q "^## AUTO_MODE" "$E/.agents/WORKFLOW.md"'
 check "AGENTS.md draft is its own commit"      '[[ "$(git -C "$E" log -1 --format=%s)" == docs:* ]]'
 check "tree is clean"                          '[[ -z "$(git -C "$E" status --porcelain)" ]]'
 

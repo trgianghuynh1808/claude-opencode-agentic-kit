@@ -3,7 +3,7 @@
 
   kit-lib.py rooms [name|path]            TSV of registered rooms: name, path, topic
   kit-lib.py check <topic> <port> <path>  exit 2 if the topic belongs to another project; prints a warning if the port is shared
-  kit-lib.py patch-claude <project>       add/replace the AUTO_MODE section of CLAUDE.md -> "changed" | "unchanged"
+  kit-lib.py patch-claude <project>       add/replace the AUTO_MODE section of a kit-made CLAUDE.md -> "changed" | "unchanged" | "skipped" (project-own CLAUDE.md is left alone)
   kit-lib.py ensure-env <project>         add missing keys to .agents/room.env -> the keys that were added
   kit-lib.py detect-port <project>        guess the dev server port from package.json
   kit-lib.py status                       table of every room
@@ -90,6 +90,11 @@ def cmd_patch_claude(project):
         return 0
     with open(path, encoding="utf8") as f:
         cur = f.read()
+    if "## Handoff to OpenCode" not in cur and "## AUTO_MODE" not in cur:
+        # CLAUDE.md của riêng project (không dẫn xuất từ template của kit): không đụng vào file được theo dõi trong git của họ.
+        # Luật của kit nằm ở .agents/WORKFLOW.md (install.sh ghi), daemon đọc file đó.
+        print("skipped")
+        return 0
     if "## AUTO_MODE" in cur:
         i = cur.index("## AUTO_MODE")
         j = cur.find("\n## ", i + 1)

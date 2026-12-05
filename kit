@@ -123,7 +123,11 @@ install_kit() {   # project
 patch_project() {   # project: CLAUDE.md + các khóa room.env còn thiếu
   local p="$1" r keys
   r="$(python3 "$LIB" patch-claude "$p")"
-  [[ "$r" == changed ]] && ok "CLAUDE.md: cập nhật mục AUTO_MODE" || ok "CLAUDE.md: mục AUTO_MODE đã mới nhất"
+  case "$r" in
+    changed) ok "CLAUDE.md: cập nhật mục AUTO_MODE" ;;
+    skipped) ok "CLAUDE.md của project giữ nguyên (luật kit nằm ở .agents/WORKFLOW.md)" ;;
+    *)       ok "CLAUDE.md: mục AUTO_MODE đã mới nhất" ;;
+  esac
   keys="$(python3 "$LIB" ensure-env "$p")"
   [[ -z "$keys" ]] || ok "room.env: thêm khóa $keys"
 }
