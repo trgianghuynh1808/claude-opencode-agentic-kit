@@ -95,11 +95,16 @@ while true; do
   else
     set_status "$task" running
     say_user dev "${tag}Nhận việc rồi! Bắt tay vào code thôi 💪⌨️\n- \`$(basename "$task" .md | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//')\`"
+    # Báo nốt phần tiến độ còn lại (bước cuối, test) TRƯỚC tin bàn giao: nếu để Manager làm sau khi thấy status done thì tin
+    # "chuyển cho Tech Lead" đến trước tin "bước cuối xong". cmd_progress có khóa nên gọi song song với daemon là an toàn.
+    flush_progress() { [[ -f .agents/room.env && -f "$OPS" ]] && python3 "$OPS" progress "$(basename "$task" .md | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//')" --flush >/dev/null 2>&1 || true; }
     if AUTOPILOT=1 scripts/run-task.sh "$task"; then
+      flush_progress
       set_status "$task" done
       say_user dev "${tag}Code xong hết rồi nè! 🎉 Mình chuyển cho Tech Lead verify nhé."
       notify "OpenCode đã xong ✅" "$(basename "$task") — Claude tiếp tục"
     else
+      flush_progress
       set_status "$task" stuck
       say_user dev "${tag}Mình bị kẹt rồi 😵 Nhờ Tech Lead xem giúp nha."
       notify "OpenCode bị kẹt ⛔" "$(basename "$task") — Claude xử lý"
