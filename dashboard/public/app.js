@@ -94,7 +94,7 @@ async function loadProjects() {
   S.projects = d.projects; S.def = d.default;
 }
 function renderSide() {
-  const name = cur(); const r = route(); const page = r[0] === "p" ? (r[2] === "t" ? "tickets" : r[2] || "tickets") : r[0] === "new" ? "new" : "";
+  const name = cur(); const r = route(); const page = r[0] === "p" ? (r[2] === "t" ? "tickets" : r[2] || "tickets") : r[0] === "new" ? "new" : r[0] === "cost" ? "cost" : "";
   const projs = S.projects.map((p) => `
     <div class="proj ${p.name === name ? "active" : ""}" data-go="p/${encodeURIComponent(p.name)}/tickets" title="${esc(p.path)}">
       <span class="dot ${p.running ? (p.auto_mode ? "work" : "run") : "stop"}" title="${p.running ? (p.auto_mode ? "đang chạy, tự động" : "phòng chạy, tạm dừng") : "phòng đang dừng"}"></span>
@@ -118,7 +118,7 @@ function renderSide() {
     <div class="brand"><div class="logo">&gt;_</div><div>Agent Rooms<br><small style="color:var(--dim);font-weight:400">dashboard</small></div></div>
     <div class="sec-title">Projects</div>${projs}
     <button class="btn block ${page === "new" ? "primary" : ""}" data-go="new">＋ Tạo project</button>
-    <button class="btn block" id="allcost-btn" title="Tổng chi phí của các agent trên mọi project">💰 Chi phí tất cả project</button>
+    <button class="btn block ${page === "cost" ? "primary" : ""}" id="allcost-link" data-go="cost" title="Tổng chi phí của các agent trên mọi project">💰 Chi phí tất cả project</button>
     ${nav}
     <div class="side-foot"><span class="livebadge"><i></i><span class="on">trực tiếp</span><span class="off">mất kết nối, đang nối lại…</span></span><br>${m ? `kit <code>${esc(m.kit_version)}</code><br>bridge Telegram: ${m.bridge_running ? "🟢 chạy" : "⚪ tắt"}` : ""}</div>`;
 }
@@ -126,7 +126,6 @@ document.addEventListener("click", async (e) => {
   const cl = e.target.closest(".clamp"); if (cl) cl.classList.toggle("open");
   const star = e.target.closest("[data-star]");
   if (star) { e.stopPropagation(); try { await api("/api/default", { method: "POST", body: { name: star.dataset.star } }); await loadProjects(); renderSide(); toast(`★ ${star.dataset.star} là project mặc định`); } catch (x) { toast(x.message, true); } return; }
-  if (e.target.closest("#allcost-btn")) { allCostModal(); return; }
   const g = e.target.closest("[data-go]"); if (g && !e.target.closest("a[href]")) go(g.dataset.go);
 });
 
@@ -139,6 +138,7 @@ async function render() {
   renderSide();
   const main = $("#main"); main.scrollTop = 0;
   if (r[0] === "new") return newProjectView(main);
+  if (r[0] === "cost") return allCostView(main);
   if (r[0] === "p" && r[1]) {
     if (r[2] === "t" && r[3]) return ticketView(main, r[1], r[3]);
     if (r[2] === "agents") return agentsView(main, r[1]);
@@ -852,71 +852,95 @@ async function costView(main, name) {
   load();
 }
 
-// ---------- all-projects cost popup: GET /api/cost merges the cost of every project; filters like the per-project Chi phí page ----------
-function allCostModal() {
-  if ($("#allcost-modal")) return;
+// ---------- all-projects cost page (#/cost): GET /api/cost merges the cost of every project; filters like the per-project Chi phí page plus a project filter. Polls every 20 s. ----------
+async function allCostView(main) {
   const RANGES = ["24h", "7d", "30d", "all"], AGENTS = ["all", "planner", "dev", "techlead", "rest"];
   const saved = (k, ok, d) => { const v = sessionStorage.getItem(k); return ok.includes(v) ? v : d; };
-  let range = saved("coall:range", RANGES, "7d"), agent = saved("coall:agent", AGENTS, "all"), data = null, alive = true, rt = null, seq = 0;
-  const modal = document.createElement("div"); modal.id = "allcost-modal"; modal.className = "modal-overlay";
-  modal.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true" aria-label="Chi phí tất cả project">
-    <div class="page-head"><h1>Chi phí tất cả project</h1><span class="grow"></span><span class="chip" id="allcost-stat">đang tải…</span><button class="btn small" id="allcost-close" title="Đóng (Esc)" aria-label="Đóng">✕</button></div>
-    <div class="filters" id="allcost-ranges">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
-    <div class="filters" id="allcost-agents"><span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Agent</span>${[["all", "Tất cả"], ["planner", "📝 Planner"], ["dev", "⌨️ Dev"], ["techlead", "🛠 Tech Lead"], ["rest", "🧭 Manager, khác"]].map(([k, v]) => `<button data-a="${k}">${v}</button>`).join("")}</div>
-    <div id="allcost-body" class="anbody"></div></div>`;
-  document.body.append(modal);
-  const box = $(".modal-box", modal), body = $("#allcost-body", modal); wireTips(modal);
-  const close = () => { alive = false; clearTimeout(rt); window.removeEventListener("resize", onResize); document.removeEventListener("keydown", onKey); modal.remove(); };
-  const onKey = (e) => { if (e.key === "Escape") close(); };
-  const onResize = () => { clearTimeout(rt); rt = setTimeout(() => alive && data && draw(), 200); };
-  document.addEventListener("keydown", onKey); window.addEventListener("resize", onResize);
-  $("#allcost-close", modal).addEventListener("click", close);
-  modal.addEventListener("mousedown", (e) => { if (e.target === modal) close(); });
-  const setFilters = () => { $$("[data-r]", modal).forEach((b) => b.classList.toggle("on", b.dataset.r === range)); $$("[data-a]", modal).forEach((b) => b.classList.toggle("on", b.dataset.a === agent)); }; setFilters();
-  const tile = (l, v, sub) => `<div class="card tile"><span class="tl">${esc(l)}</span><b>${esc(v)}</b>${sub ? `<span class="ts">${esc(sub)}</span>` : ""}</div>`;
-  const card = (id, title, sub, wide) => `<section class="vcard ${wide ? "wide" : ""}"><header><div><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></header><div class="cbody" id="ac-${id}"></div></section>`;
+  const readProj = () => { try { const a = JSON.parse(sessionStorage.getItem("coall:proj") || "[]"); return Array.isArray(a) ? a.filter((n) => S.projects.some((p) => p.name === n)) : []; } catch { return []; } };
+  let range = saved("coall:range", RANGES, "7d"), agent = saved("coall:agent", AGENTS, "all"), proj = readProj(), data = null, alive = true, seq = 0, sig = "";
+  let tbl = new Set(); try { tbl = new Set(JSON.parse(sessionStorage.getItem("coall:tbl") || "[]")); } catch { /* ignore */ }
+  let timer = null; S.cleanup.push(() => { alive = false; clearTimeout(timer); });
+  main.innerHTML = `<div class="page" id="acp" style="max-width:1240px"><div class="page-head"><h1>Chi phí tất cả project</h1><span class="grow"></span><span class="chip" id="acstat">đang tải…</span></div>
+    <div class="filters" id="acranges">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
+    <div class="filters" id="acagents"><span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Agent</span>${[["all", "Tất cả"], ["planner", "📝 Planner"], ["dev", "⌨️ Dev"], ["techlead", "🛠 Tech Lead"], ["rest", "🧭 Manager, khác"]].map(([k, v]) => `<button data-a="${k}">${v}</button>`).join("")}</div>
+    <div class="filters" id="acprojs"></div>
+    <div id="acbody" class="anbody"></div></div>`;
+  const root = $("#acp"); wireTips(root); const body = $("#acbody"), projBox = $("#acprojs");
+  const setFilters = () => {
+    $$("[data-r]", root).forEach((b) => b.classList.toggle("on", b.dataset.r === range));
+    $$("[data-a]", root).forEach((b) => b.classList.toggle("on", b.dataset.a === agent));
+    projBox.innerHTML = `<span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Project</span><button data-pall="1" class="${proj.length ? "" : "on"}">Tất cả</button>`
+      + S.projects.map((p) => `<button data-p="${esc(p.name)}" class="${proj.includes(p.name) ? "on" : ""}">${esc(p.name)}</button>`).join("");
+  }; setFilters();
+  const gname = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, khác" };
+  const tile = (l, v, sub, cls = "") => `<div class="card tile ${cls}"><span class="tl">${esc(l)}</span><b>${esc(v)}</b>${sub ? `<span class="ts">${esc(sub)}</span>` : ""}</div>`;
+  const card = (id, title, sub, wide) => `<section class="vcard ${wide ? "wide" : ""}"><header><div><h3>${esc(title)}</h3><p>${esc(sub)}</p></div><button class="btn small" data-tbl="${id}" title="Xem bảng số liệu">⊞ bảng</button></header>
+    <div class="cbody" id="b-${id}" ${tbl.has(id) ? "hidden" : ""}></div><div class="ctable" id="t-${id}" ${tbl.has(id) ? "" : "hidden"}></div></section>`;
   const draw = () => {
-    const d = data, t = d.totals, y = box.scrollTop;
+    const d = data, t = d.totals, y = main.scrollTop, tables = {};
     const apiCh = d.channels.find((c) => c.key === "anthropic"), apiEst = apiCh ? apiCh.est : 0;
     const okProj = d.projects.filter((p) => !p.error), bad = d.projects.filter((p) => p.error);
-    const gname = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, khác" };
-    body.innerHTML = `<div class="tiles allcost-tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + gname[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), "key công ty, tiền thật")}
-        ${tile("Số lượt gọi", fmtNum(t.calls), `cache hit ${t.cache_hit}%`)}${tile("Số project", String(okProj.length), bad.length ? `${bad.length} project lỗi` : `tổng ${d.projects.length}`)}</div>
+    body.innerHTML = `<div class="tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + gname[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), "key công ty, tiền thật")}
+        ${tile("Token vào", fmtNum(t.input + t.cache_read + t.cache_write), `ra ${fmtNum(t.output)}`)}${tile("Cache hit", t.cache_hit + "%", "token đọc từ cache / tổng input")}
+        ${tile("Số project", String(okProj.length), bad.length ? `${bad.length} project lỗi` : `tổng ${d.projects.length}`)}${tile("Chưa có giá", fmtNum(t.unpriced), "lượt gọi model ngoài bảng giá", t.unpriced ? "bad" : "")}</div>
       <div class="vgrid">
-        ${card("proj", "Theo project", "Tiền ước tính của từng project trong khoảng đã chọn", false)}${card("agent", "Theo agent", "Tổng của từng vai trên mọi project", false)}
-        ${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
-        ${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}
+        ${card("proj", "Theo project", "Tiền ước tính của từng project trong khoảng đã chọn", false)}${card("agent", "Theo agent", "Tổng của từng vai trên các project đã chọn", false)}
+        ${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
         ${card("model", "Theo model", "Xếp theo tiền, kèm cache hit", true)}
       </div>
       <p class="muted" style="font-size:12px">${bad.length ? `Không đọc được: ${bad.map((p) => `${esc(p.name)} (${esc(p.error)})`).join("; ")}. ` : ""}${d.notes.map(esc).join(" · ")} Cập nhật ${esc(String(d.now).slice(11, 19))}.</p>`;
-    wireTips(modal);
-    hbars($("#ac-proj"), okProj.filter((p) => p.est > 0 || p.calls > 0).map((p) => ({ label: p.name, value: p.est, text: `${usd(p.est)} · ${p.calls} lượt`, color: SLOT[0],
+    wireTips(root);
+    hbars($("#b-proj"), okProj.filter((p) => p.est > 0 || p.calls > 0).map((p) => ({ label: p.name, value: p.est, text: `${usd(p.est)} · ${p.calls} lượt`, color: SLOT[0],
       tip: { title: p.name, rows: [{ label: "ước tính", value: usd(p.est), color: SLOT[0] }, { label: "lượt gọi", value: String(p.calls) }] } })), { labelW: 130, aria: "chi phí theo project" });
-    hbars($("#ac-agent"), d.agents.map((a) => ({ label: a.label, value: a.est, text: `${usd(a.est)} · ${a.calls} lượt`, color: AGENT_COLOR[a.key] || SLOT[3],
+    tables.proj = table(["Project", "Lượt", "Ước tính", "Ghi chú"], d.projects.map((p) => [p.name, p.calls, usd(p.est), p.error || ""]));
+    hbars($("#b-agent"), d.agents.map((a) => ({ label: a.label, value: a.est, text: `${usd(a.est)} · ${a.calls} lượt`, color: AGENT_COLOR[a.key] || SLOT[3],
       tip: { title: a.label, rows: [{ label: "ước tính", value: usd(a.est), color: AGENT_COLOR[a.key] }, { label: "lượt gọi", value: String(a.calls) }, { label: "cache hit", value: a.cache_hit + "%" }] } })), { labelW: 110, aria: "chi phí theo agent" });
+    tables.agent = table(["Agent", "Lượt", "Input", "Cache đọc", "Output", "Ước tính", "Cache hit"], d.agents.map((a) => [a.label, a.calls, fmtNum(a.input), fmtNum(a.cache_read), fmtNum(a.output), usd(a.est), a.cache_hit + "%"]));
+    hbars($("#b-chan"), d.channels.map((c) => ({ label: CH_NAME[c.key] || c.key, value: c.est, text: `${usd(c.est)} · ${c.calls} lượt`, color: SLOT[0] })), { labelW: 170, aria: "chi phí theo kênh" });
+    tables.chan = table(["Kênh", "Lượt", "Ước tính"], d.channels.map((c) => [CH_NAME[c.key] || c.key, c.calls, usd(c.est)]));
     const grp = ["planner", "dev", "techlead", "rest"];
     const val = (day, g) => g === "rest" ? ["manager", "other"].reduce((a, k) => a + ((d.per_day_agent[day] || {})[k] || 0), 0) : (d.per_day_agent[day] || {})[g] || 0;
     const ser = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], values: d.days.map((day) => val(day, g)) }));
-    columns($("#ac-day"), d.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), ser, { yFmt: usd, height: 220, aria: "chi phí mỗi ngày theo agent",
+    columns($("#b-day"), d.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), ser, { yFmt: usd, height: 240, aria: "chi phí mỗi ngày theo agent",
       tipFor: (i) => ({ title: d.days[i], rows: ser.map((s) => ({ label: s.label, value: usd(s.values[i]), color: s.color })).concat([{ label: "tổng", value: usd(ser.reduce((a, s) => a + s.values[i], 0)) }]) }) });
-    if (d.days.length) $("#ac-day").insertAdjacentHTML("afterbegin", legend(ser.map((s) => ({ label: s.label, color: s.color }))));
-    hbars($("#ac-chan"), d.channels.map((c) => ({ label: CH_NAME[c.key] || c.key, value: c.est, text: `${usd(c.est)} · ${c.calls} lượt`, color: SLOT[0] })), { labelW: 170, aria: "chi phí theo kênh" });
-    $("#ac-model").innerHTML = table(["Model", "Kênh", "Lượt", "Input", "Cache đọc", "Cache ghi", "Output", "Ước tính", "Cache hit", "Ghi chú"],
+    if (d.days.length) $("#b-day").insertAdjacentHTML("afterbegin", legend(ser.map((s) => ({ label: s.label, color: s.color }))));
+    tables.day = table(["Ngày", ...ser.map((s) => s.label), "Tổng"], d.days.map((day, i) => [day, ...ser.map((s) => usd(s.values[i])), usd(ser.reduce((a, s) => a + s.values[i], 0))]));
+    hbars($("#b-model"), d.models.filter((m) => m.est > 0).map((m) => ({ label: m.key, value: m.est, text: `${usd(m.est)} · ${m.calls} lượt`, color: SLOT[0],
+      tip: { title: m.key, rows: [{ label: "ước tính", value: usd(m.est) }, { label: "cache hit", value: m.cache_hit + "%" }] } })), { labelW: 210, aria: "chi phí theo model" });
+    tables.model = table(["Model", "Kênh", "Lượt", "Input", "Cache đọc", "Cache ghi", "Output", "Ước tính", "Cache hit", "Ghi chú"],
       d.models.map((m) => [m.key, CH_NAME[m.channel] || m.channel, m.calls, fmtNum(m.input), fmtNum(m.cache_read), fmtNum(m.cache_write), fmtNum(m.output), usd(m.est), m.cache_hit + "%", m.unpriced ? "chưa có giá" : ""]));
-    box.scrollTop = y;
+    for (const id of Object.keys(tables)) $(`#t-${id}`).innerHTML = tables[id];
+    $$("[data-tbl]", body).forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.tbl, on = tbl.has(id) ? (tbl.delete(id), false) : (tbl.add(id), true);
+      $(`#b-${id}`).hidden = on; $(`#t-${id}`).hidden = !on; b.classList.toggle("on", on); sessionStorage.setItem("coall:tbl", JSON.stringify([...tbl]));
+    }));
+    $$("[data-tbl]", body).forEach((b) => b.classList.toggle("on", tbl.has(b.dataset.tbl)));
+    main.scrollTop = y;
   };
   const load = async () => {
-    const me = ++seq;
-    $("#allcost-stat", modal).textContent = "đang tải…"; $("#allcost-stat", modal).classList.remove("warn");
+    if (!alive) return;
+    const me = ++seq; clearTimeout(timer);
     try {
-      const d = await api(`/api/cost?range=${range}&agent=${agent}`);
+      const qs = `range=${range}&agent=${agent}` + proj.map((n) => `&project=${encodeURIComponent(n)}`).join("");
+      const d = await api(`/api/cost?${qs}`);
       if (!alive || me !== seq) return;
-      data = d; draw();
-      $("#allcost-stat", modal).textContent = `cập nhật ${String(d.now).slice(11, 19)}`;
-    } catch (e) { if (!alive || me !== seq) return; const el = $("#allcost-stat", modal); el.textContent = "lỗi: " + e.message; el.classList.add("warn"); }
+      const s = JSON.stringify({ ...d, now: 0 });   // the 20 s refresh redraws only when the numbers changed
+      if (!data || s !== sig) { data = d; sig = s; draw(); } else data = d;
+      $("#acstat").textContent = `cập nhật ${String(d.now).slice(11, 19)}`; $("#acstat").classList.remove("warn");
+    } catch (e) { if (!alive || me !== seq) return; const el = $("#acstat"); if (el) { el.textContent = "lỗi: " + e.message; el.classList.add("warn"); } }
+    if (alive && me === seq) timer = setTimeout(load, 20000);
   };
-  $("#allcost-agents", modal).addEventListener("click", (e) => { const b = e.target.closest("[data-a]"); if (!b || b.dataset.a === agent) return; agent = b.dataset.a; sessionStorage.setItem("coall:agent", agent); setFilters(); load(); });
-  $("#allcost-ranges", modal).addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return; range = b.dataset.r; sessionStorage.setItem("coall:range", range); setFilters(); load(); });
+  const reload = () => { data = null; sig = ""; setFilters(); load(); };
+  $("#acagents").addEventListener("click", (e) => { const b = e.target.closest("[data-a]"); if (!b || b.dataset.a === agent) return; agent = b.dataset.a; sessionStorage.setItem("coall:agent", agent); reload(); });
+  $("#acranges").addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return; range = b.dataset.r; sessionStorage.setItem("coall:range", range); reload(); });
+  projBox.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-p],[data-pall]"); if (!b) return;
+    if (b.dataset.pall) { if (!proj.length) return; proj = []; }
+    else proj = proj.includes(b.dataset.p) ? proj.filter((n) => n !== b.dataset.p) : [...proj, b.dataset.p];
+    sessionStorage.setItem("coall:proj", JSON.stringify(proj)); reload();
+  });
+  let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => alive && data && draw(), 200); };
+  window.addEventListener("resize", onResize); S.cleanup.push(() => { clearTimeout(rt); window.removeEventListener("resize", onResize); });
   load();
 }
 

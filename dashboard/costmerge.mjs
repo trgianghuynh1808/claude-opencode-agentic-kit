@@ -15,6 +15,13 @@ function add(map, key, row, extra = {}) {
 }
 const finish = (x) => ({ ...x, est: r4(x.est), cache_hit: hit(x) });
 
+// Keep only the items whose `name` is in `wanted`, in the order of `list`. Empty/missing `wanted` = all; unknown names are ignored.
+export function selectProjects(list, wanted) {
+  const names = new Set((wanted || []).map(String));
+  if (!names.size) return list;
+  return list.filter((p) => names.has(p.name));
+}
+
 export function mergeCosts(parts) {
   const ok = (parts || []).filter((p) => p && p.data && !p.data.error);
   const first = ok[0] ? ok[0].data : {};

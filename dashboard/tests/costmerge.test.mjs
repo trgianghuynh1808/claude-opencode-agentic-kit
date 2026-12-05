@@ -1,7 +1,7 @@
 // T2: mergeCosts adds up several projects and survives a failing one. Run: node --test dashboard/tests/costmerge.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeCosts } from "../costmerge.mjs";
+import { mergeCosts, selectProjects } from "../costmerge.mjs";
 
 const ag = (key, label, calls, est) => ({ key, label, calls, est, input: 0, output: 0, cache_read: 0, cache_write: 0 });
 
@@ -28,4 +28,14 @@ test("mergeCosts sums projects and keeps a failed one as an error entry", () => 
   assert.deepEqual(m.days, ["2026-12-04", "2026-12-05"]);
   assert.equal(m.per_day_agent["2026-12-04"].planner, 1.0);
   assert.equal(m.totals.cache_hit, 66.7);
+});
+
+// T1: selectProjects filters the project list for GET /api/cost?project=
+test("selectProjects keeps the order of the list and ignores unknown names", () => {
+  const list = [{ name: "a" }, { name: "b" }, { name: "c" }];
+  const names = (x) => x.map((p) => p.name);
+  assert.deepEqual(names(selectProjects(list, [])), ["a", "b", "c"]);
+  assert.deepEqual(names(selectProjects(list, undefined)), ["a", "b", "c"]);
+  assert.deepEqual(names(selectProjects(list, ["c", "a"])), ["a", "c"]);
+  assert.deepEqual(names(selectProjects(list, ["zzz", "b"])), ["b"]);
 });

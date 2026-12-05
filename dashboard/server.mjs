@@ -19,7 +19,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mergeCosts } from "./costmerge.mjs";
+import { mergeCosts, selectProjects } from "./costmerge.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT = path.dirname(HERE);
@@ -400,7 +400,7 @@ async function api(req, res, url) {
   if (url.pathname === "/api/cost" && method === "GET") {   // cost of every project, merged (one failing project only gets an `error` entry)
     const r = url.searchParams.get("range") || "7d", g = url.searchParams.get("agent") || "all";
     const range = ["24h", "7d", "30d", "all"].includes(r) ? r : "7d", agent = ["planner", "dev", "techlead", "rest"].includes(g) ? g : "all";
-    const parts = await Promise.all(rooms().map(async (x) => {
+    const parts = await Promise.all(selectProjects(rooms(), url.searchParams.getAll("project")).map(async (x) => {
       if (!fs.existsSync(x.path)) return { name: x.name, data: { error: "thư mục project không còn tồn tại" } };
       try { return { name: x.name, data: await py(x, ["cost", range, agent]) }; } catch (e) { return { name: x.name, data: { error: e.message } }; }
     }));
