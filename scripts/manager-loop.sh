@@ -19,6 +19,7 @@
 #   MAX_TURNS_MANAGER (20), MAX_TURNS_TECHLEAD (150), MAX_TURNS_PLAN (40)
 #   PLAN_/FINISH_/ASK_/MANAGER_ + ENGINE (claude|opencode) · MODEL (provider/model của OpenCode) · CLAUDE_MODEL: phương thức và model từng vai (xem role_key);
 #   OpenCode lỗi hoặc quá hạn (PLAN_TIMEOUT 600 · FINISH_TIMEOUT 3600 · MANAGER_TIMEOUT 300 giây) thì rơi về Claude. ENGINES_UNTIL=YYYY-MM-DD: qua ngày đó về Claude.
+#   ENGINE_FALLBACK=claude|none (mặc định claude): none = OpenCode lỗi thì lượt đó thất bại, KHÔNG gọi `claude` (dùng khi chỉ muốn đi bằng API key qua OpenCode).
 
 set -uo pipefail
 
@@ -229,9 +230,14 @@ run_claude() { # vai(manager|techlead|planner) prompt [nhãn]
     used_model="$oc_model"
     text="$(printf '%s' "$raw" | CALL_T0="$t0" TOOLS_STATE="$st" python3 "$OPS" opencode-result "$role" "$label" "$used_model")"; prc=$?
     if (( crc != 0 || prc != 0 )); then
-      log "⚠ OpenCode ($key) lỗi (mã $crc/$prc): ${text:0:200}. Rơi về Claude cho lượt này"
-      engine=claude
-      : > "$stream"; rm -f "$st"
+      if [[ "${ENGINE_FALLBACK:-claude}" == none ]]; then
+        # Không rơi về Claude Code (tránh gọi `claude` khi chỉ muốn dùng API key qua OpenCode): lượt này thất bại, đi tiếp đường báo lỗi bình thường
+        log "⚠ OpenCode ($key) lỗi (mã $crc/$prc): ${text:0:200}. ENGINE_FALLBACK=none nên không rơi về Claude"
+      else
+        log "⚠ OpenCode ($key) lỗi (mã $crc/$prc): ${text:0:200}. Rơi về Claude cho lượt này"
+        engine=claude
+        : > "$stream"; rm -f "$st"
+      fi
     fi
   fi
   if [[ "$engine" == claude ]]; then

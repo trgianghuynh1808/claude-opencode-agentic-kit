@@ -36,7 +36,7 @@ report_progress() { :; }
 fail=0
 check() { if eval "$2"; then echo "  ✓ $1"; else echo "  ✗ $1"; fail=1; fi; }
 reset() { : > "$KT/calls"; : > "$KT/said"; rm -rf "$AG/notices"; unset PLAN_ENGINE PLAN_MODEL FINISH_ENGINE FINISH_MODEL ASK_ENGINE ASK_MODEL MANAGER_ENGINE MANAGER_MODEL \
-  PLAN_CLAUDE_MODEL FINISH_CLAUDE_MODEL ASK_CLAUDE_MODEL MANAGER_CLAUDE_MODEL ENGINES_UNTIL FINISH_TIMEOUT PLAN_TIMEOUT STUB_FAIL STUB_SLEEP RC_TOOLS; }
+  PLAN_CLAUDE_MODEL FINISH_CLAUDE_MODEL ASK_CLAUDE_MODEL MANAGER_CLAUDE_MODEL ENGINES_UNTIL ENGINE_FALLBACK FINISH_TIMEOUT PLAN_TIMEOUT STUB_FAIL STUB_SLEEP RC_TOOLS; }
 calls() { cat "$KT/calls"; }
 n_calls() { grep -c "^$1|" "$KT/calls" 2>/dev/null || true; }
 run() { LAST=""; run_claude "$@" >/dev/null 2>&1; LAST="$LAST_TEXT"; }
@@ -99,6 +99,9 @@ echo "OpenCode lỗi hoặc quá hạn"
 reset; PLAN_ENGINE=opencode; PLAN_MODEL=openai/x; export STUB_FAIL=1
 run_claude techlead "p" "T01 lên plan" >/dev/null 2>&1
 check "OpenCode lỗi: thử opencode một lần rồi rơi về Claude, có ghi log"            '[[ "$(n_calls opencode)" == 1 && "$(n_calls claude)" == 1 ]] && grep -q "Rơi về Claude" "$LOGDIR/activity.log"'
+reset; PLAN_ENGINE=opencode; PLAN_MODEL=openai/x; ENGINE_FALLBACK=none; export STUB_FAIL=1
+run_claude techlead "p" "T01 lên plan" >/dev/null 2>&1
+check "ENGINE_FALLBACK=none: OpenCode lỗi thì không gọi claude, có ghi log"          '[[ "$(n_calls opencode)" == 1 && "$(n_calls claude)" == 0 ]] && grep -q "ENGINE_FALLBACK=none" "$LOGDIR/activity.log"'
 reset; FINISH_ENGINE=opencode; FINISH_MODEL=openai/y; FINISH_TIMEOUT=1; export STUB_SLEEP=4
 s0=$SECONDS; run_claude techlead "v" "T01 verify, review, merge" >/dev/null 2>&1
 check "quá FINISH_TIMEOUT: dừng sớm (stub giữ ống mở 4 giây qua tiến trình con `sleep`) rồi rơi về Claude" '(( SECONDS - s0 < 4 )) && [[ "$(n_calls claude)" == 1 ]]'

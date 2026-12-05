@@ -636,6 +636,7 @@ CONFIG_SCHEMA += [
     ("MODEL_TECHLEAD", "Model Claude mặc định của Tech Lead", "Agents", "model", None, "", "Dùng cho các vai Tech Lead chưa chọn model Claude riêng; trống = mặc định của claude"),
     ("MODEL_PLANNER", "Model Claude mặc định của Planner", "Agents", "model", None, "", "Dùng cho Planner (lên/sửa plan, tách task, /plan); trống = như Tech Lead"),
     ("MODEL_MANAGER", "Model Claude mặc định của Manager", "Agents", "model", None, "", "Dùng cho các lượt AI của Manager"),
+    ("ENGINE_FALLBACK", "Khi OpenCode lỗi", "Agents", "enum", ["claude", "none"], "claude", "claude = lượt đó rơi về Claude Code CLI · none = báo lỗi, không gọi claude (dùng khi chỉ muốn đi bằng API key qua OpenCode)"),
     ("ENGINES_UNTIL", "Dùng OpenAI đến ngày", "Agents", "date", None, "", "YYYY-MM-DD. Sau ngày này mọi vai tự quay về Claude Code (gói OpenAI có hạn). Trống = không giới hạn"),
 ]
 AGENT_KEYS = {c[0] for c in CONFIG_SCHEMA if c[2] == "Agents"}
@@ -909,6 +910,7 @@ def cmd_agents():
     loop = read("scripts/manager-loop.sh")
     supports_all = "role_key()" in loop
     return {"roles": roles, "activity": agent_activity(), "until": until, "expired": expired, "days_left": days_left, "today": today.isoformat(), "claude_models": CLAUDE_MODELS,
+            "fallback": env.get("ENGINE_FALLBACK", "claude") if env.get("ENGINE_FALLBACK", "claude") in ("claude", "none") else "claude",
             "daemon_supports_all_roles": supports_all, "kit_version": read(f"{AG}/kit-version").strip(),
             "dev": parse_dev(), "plan_approval": env.get("PLAN_APPROVAL", "auto")}
 

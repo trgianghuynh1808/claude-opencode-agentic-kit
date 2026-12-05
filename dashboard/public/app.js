@@ -564,7 +564,10 @@ async function agentsView(main, name) {
     const y = main.scrollTop;
     root.innerHTML = oldDaemon() + `<div class="agrid4">${shell("manager", jobRow(role("MANAGER"), "Các lượt AI của Manager"))}${shell("planner", jobRow(role("PLAN"), "Lên plan, sửa plan, tách task") + jobRow(role("ASK"), "Hỏi đáp /plan"))}
       ${shell("dev", devBody())}${shell("techlead", jobRow(role("FINISH"), "Verify, review, merge"))}</div>
-      <div class="notice" style="margin-top:14px"><b>Cách hoạt động.</b> Mỗi lượt gọi agent đọc thiết lập này lúc chạy, nên đổi xong có hiệu lực ở lượt kế tiếp, không cần restart. Nếu OpenCode lỗi hoặc không có model, lượt đó tự rơi về Claude Code. Key của provider được giữ trong OpenCode (<code>opencode auth login</code>), không nằm ở đây.</div>`;
+      <div class="notice" style="margin-top:14px"><b>Cách hoạt động.</b> Mỗi lượt gọi agent đọc thiết lập này lúc chạy, nên đổi xong có hiệu lực ở lượt kế tiếp, không cần restart. Key của provider được giữ trong OpenCode (<code>opencode auth login</code>), không nằm ở đây.</div>
+      <div class="card" style="margin-top:14px;padding:12px 14px"><div class="agrow"><label>Khi OpenCode lỗi hoặc quá hạn<select data-fallback>
+        <option value="claude" ${A.fallback === "claude" ? "selected" : ""}>Rơi về Claude Code (mặc định)</option><option value="none" ${A.fallback === "none" ? "selected" : ""}>Không rơi về Claude Code: báo lỗi, chỉ đi bằng OpenCode (API key)</option></select></label></div>
+        <div class="dim" style="font-size:12px;margin-top:6px">${A.fallback === "none" ? "Lượt lỗi sẽ thất bại và không gọi lệnh <code>claude</code>, nên không phụ thuộc đăng nhập hay credit của Claude Code." : "Lượt OpenCode lỗi sẽ được chạy lại bằng lệnh <code>claude</code> (đăng nhập gói claude.ai hoặc <code>ANTHROPIC_API_KEY</code> nếu có)."}</div></div>`;
     main.scrollTop = y; wire();
   };
   const wire = () => {
@@ -575,6 +578,8 @@ async function agentsView(main, name) {
       const want = (r.opencode_model || "").split("/")[1] || "", pick = list.find((m) => m.endsWith("/" + want)) || list.find((m) => /sonnet|sol/.test(m)) || list[0];
       save({ [`${k}_ENGINE`]: "opencode", [`${k}_MODEL`]: pick }, `${r.title}: ${provName(p)} · ${pick.slice(p.length + 1)}`);
     }));
+    const fb = $("[data-fallback]", root);
+    if (fb) fb.addEventListener("change", () => save({ ENGINE_FALLBACK: fb.value }, fb.value === "none" ? "OpenCode lỗi thì báo lỗi, không rơi về Claude Code" : "OpenCode lỗi thì rơi về Claude Code"));
     $$("[data-model]", root).forEach((el) => el.addEventListener("change", () => {
       const k = el.dataset.model, r = A.roles.find((x) => x.key === k), p = el.dataset.p;
       save({ [p === "claude-code" ? `${k}_CLAUDE_MODEL` : `${k}_MODEL`]: p === "claude-code" ? el.value : `${p}/${el.value}` }, `${r.title}: model ${el.value || "mặc định"}`);
