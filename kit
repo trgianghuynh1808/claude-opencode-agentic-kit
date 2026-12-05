@@ -251,6 +251,12 @@ room_busy() {   # project → in lý do nếu bận
   return 1
 }
 
+is_kit_source() {   # project → 0 if it is a checkout of the kit itself (the kit's own layout, or the same directory as $KIT_DIR)
+  local p="$1"
+  [[ "$(cd "$p" 2>/dev/null && pwd -P)" == "$(cd "$KIT_DIR" 2>/dev/null && pwd -P)" ]] && return 0
+  [[ -f "$p/install.sh" && -f "$p/kit" && -d "$p/bridge-bot" && -d "$p/template" ]]
+}
+
 room_running() { tmux has-session -t "room-$1" 2>/dev/null || { command -v pm2 >/dev/null 2>&1 && pm2 describe "room-$1-manager" >/dev/null 2>&1; }; }
 
 upgrade_one() {   # name path → trả 0 nếu đã nâng cấp
@@ -258,6 +264,12 @@ upgrade_one() {   # name path → trả 0 nếu đã nâng cấp
   echo ""; echo "${B}$name${X} ${D}($p)${X}"
   [[ -d "$p" ]] || { warn "thư mục không còn tồn tại, bỏ qua"; return 1; }
   [[ -f "$p/.agents/room.env" ]] || { warn "không phải phòng (thiếu .agents/room.env), bỏ qua"; return 1; }
+  # A room on a clone of the kit itself (install.sh + kit + bridge-bot + template at its root) owns the kit sources: upgrading it would
+  # overwrite its scripts/ with the copy in $KIT_DIR and lose what it has not shipped yet. It gets new code with `git pull`, never `kit upgrade`.
+  if is_kit_source "$p"; then
+    warn "đây là bản clone của chính kit (có install.sh, kit, bridge-bot, template ở gốc), KHÔNG upgrade để khỏi ghi đè scripts/ của nó. Cập nhật bằng: git -C $p pull --ff-only"
+    return 1
+  fi
   if reason="$(room_busy "$p")"; then warn "đang bận ($reason), bỏ qua. Chạy lại khi phòng rảnh."; return 1; fi
   if [[ -n "$(git -C "$p" status --porcelain)" ]]; then warn "cây git đang dơ, bỏ qua. Commit rồi chạy lại."; git -C "$p" status --short | head -5 | sed 's/^/      /'; return 1; fi
   room_running "$name" && was_running=1

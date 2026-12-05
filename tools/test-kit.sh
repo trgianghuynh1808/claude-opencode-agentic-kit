@@ -67,8 +67,14 @@ echo "kit upgrade / status / remove:"
 echo "# drift" >> "$P/scripts/room-ops.py"; git -C "$P" add -A; git -C "$P" commit -qm drift
 sed -i.bak 's/^AUTO_MODE=.*/AUTO_MODE="true"/' "$T/projects/demo-two/.agents/room.env"; rm -f "$T/projects/demo-two/.agents/room.env.bak"
 echo dirty >> "$T/projects/demo-three/README.md"
+# a room on a clone of the kit itself (kit layout at its root) must never be upgraded: it would overwrite its own scripts/
+SRC="$T/projects/kit-clone"; gitinit "$SRC"; mkdir -p "$SRC/bridge-bot" "$SRC/template" "$SRC/scripts" "$SRC/.agents"
+touch "$SRC/install.sh" "$SRC/kit" "$SRC/.agents/room.env"; echo "marker" > "$SRC/scripts/room-ops.py"; git -C "$SRC" add -A; git -C "$SRC" commit -qm i
+printf '{"rooms":[{"topicId":99,"name":"kit-clone","path":"%s"}]}' "$SRC" > "$T/rooms-src.json"
+SRCOUT="$(AGENT_ROOMS_FILE="$T/rooms-src.json" K upgrade kit-clone --no-bridge)"
 OUT="$(K upgrade --no-bridge)"
 check "idle room is upgraded and committed"    'grep -q "update kit" <<<"$(git -C "$P" log -1 --format=%s)" && ! grep -q "# drift" "$P/scripts/room-ops.py"'
+check "a clone of the kit itself is never upgraded" 'grep -q "bản clone của chính kit" <<<"$SRCOUT" && [[ "$(cat "$SRC/scripts/room-ops.py")" == marker ]] && [[ "$(git -C "$SRC" log --format=%s | head -1)" == i ]]'
 check "busy room (AUTO_MODE on) is skipped"    'grep -q "đang bận" <<<"$OUT"'
 check "dirty room is skipped"                  'grep -q "cây git đang dơ" <<<"$OUT"'
 check "status lists every room"                'out="$(K status --no-bridge)"; [[ "$(grep -c "^demo-\|^existing" <<<"$out")" == 4 ]]'
