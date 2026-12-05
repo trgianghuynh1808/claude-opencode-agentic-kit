@@ -42,6 +42,7 @@ MANAGER_PROMPT="${MANAGER_PROMPT:-$AG/MANAGER.md}"
 [[ -f "$MANAGER_PROMPT" ]] || { echo "⛔ Không thấy prompt Manager ($MANAGER_PROMPT)"; exit 1; }
 [[ -f scripts/room-ops.py ]] || { echo "⛔ Không thấy scripts/room-ops.py — chạy lại install.sh"; exit 1; }
 mkdir -p "$AG/bin" && cp scripts/room-ops.py "$OPS"
+[[ -f scripts/context-perm.py ]] && cp scripts/context-perm.py "$AG/bin/context-perm.py"   # CONTEXT_DIRS: quyền đọc repo anh em + .agents/context.md
 command -v claude >/dev/null || { echo "⛔ Chưa cài claude CLI"; exit 1; }
 command -v python3 >/dev/null || { echo "⛔ Chưa cài python3"; exit 1; }
 mkdir -p "$INBOX/processed" "$INBOX/failed" "$OUTBOX" "$LOGDIR" "$AG/screenshots" "$AG/tasks" "$AG/status"
@@ -231,6 +232,15 @@ run_claude() { # vai(manager|techlead|planner) prompt [nhãn]
     if [[ -n "${RC_TOOLS+x}" ]]; then
       local kd; kd="$(cat "$AG/kit-dir" 2>/dev/null)"
       [[ -n "$kd" && -d "$kd" ]] && ocperm="$(KD="${kd%/}" python3 -c 'import json,os; print(json.dumps({"edit":"deny","bash":"deny","read":{"*room.env":"allow"},"external_directory":{os.environ["KD"]+"/*":"allow"}}))')"
+    fi
+    # CONTEXT_DIRS (room.env): repo anh em cấp quyền ĐỌC cho cả Planner/Manager (chỉ đọc) lẫn Dev; không đặt thì không đổi gì.
+    local CP="$AG/bin/context-perm.py" cmode=dev
+    [[ -n "${RC_TOOLS+x}" ]] && cmode=ro
+    if [[ -f "$CP" ]]; then
+      ocperm="$(BASE="$ocperm" python3 "$CP" merge "$cmode" 2>/dev/null || printf '%s' "$ocperm")"
+      python3 "$CP" gen >/dev/null 2>&1
+      local crules; crules="$(python3 "$CP" rules 2>/dev/null)"
+      [[ -n "$crules" ]] && pre="${pre:+$pre }$crules"
     fi
     envp=(env "OPENCODE_PERMISSION=$ocperm")
     local full="$2"; [[ -n "$pre" ]] && full="$pre"$'\n\n'"$2"

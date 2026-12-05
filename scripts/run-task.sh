@@ -44,7 +44,9 @@ DEFAULT_VERIFY_AGENT="claude"     # claude = Claude Verify (Autopilot) · openco
 
 # A headless OpenCode run cannot answer a permission prompt, so a step that touches a path outside the project (e.g. a file in /tmp)
 # stalls until it is rejected. Allow the system temp folders up front; an OPENCODE_PERMISSION you set yourself wins.
+OC_PERM_DEFAULT=0
 if [[ -z "${OPENCODE_PERMISSION:-}" ]]; then
+  OC_PERM_DEFAULT=1
   OPENCODE_PERMISSION='{"external_directory":{"/tmp/*":"allow","/private/tmp/*":"allow","/var/folders/*":"allow"},"read":{"*room.env":"allow"}}'
 fi
 export OPENCODE_PERMISSION
@@ -56,6 +58,14 @@ if [[ -f "$CONFIG" ]]; then source "$CONFIG"; fi
 # Cấu hình phòng (.agents/room.env): port/URL riêng từng project, nhánh staging. Không có file thì bỏ qua.
 # shellcheck source=/dev/null
 [[ -f scripts/room-env.sh ]] && source scripts/room-env.sh
+# CONTEXT_DIRS (room.env): cấp quyền ĐỌC các repo anh em (chặn công cụ sửa file ở đó) và sinh .agents/context.md; không đặt thì không đổi gì.
+CONTEXT_RULES=""
+if [[ -f scripts/context-perm.py && "$OC_PERM_DEFAULT" == 1 ]]; then
+  OPENCODE_PERMISSION="$(BASE="$OPENCODE_PERMISSION" python3 scripts/context-perm.py merge dev 2>/dev/null || printf '%s' "$OPENCODE_PERMISSION")"
+  export OPENCODE_PERMISSION
+  python3 scripts/context-perm.py gen >/dev/null 2>&1
+  CONTEXT_RULES="$(python3 scripts/context-perm.py rules 2>/dev/null)"
+fi
 # Giữ nguyên path/query của DEFAULT_VERIFY_URL (vd ?test=1), chỉ thay port theo phòng
 if [[ -n "${APP_PORT:-}" ]]; then
   DEFAULT_VERIFY_URL="$(sed -E "s#(://[^/:]+)(:[0-9]+)?#\1:$APP_PORT#" <<<"$DEFAULT_VERIFY_URL")"
@@ -344,6 +354,10 @@ Nếu cổng bị chiếm bởi server không phù hợp (thiếu biến môi tr
 LỆNH SHELL: chạy mọi lệnh từ thư mục gốc project bằng đường dẫn tương đối. KHÔNG 'cd' ra ngoài gốc project (vd 'cd ../../..' từ client/src sẽ ra ngoài project) và không đọc/ghi file ngoài project: OpenCode chạy không có người nên sẽ tự từ chối và bước thất bại. 'npm run typecheck' và 'npx playwright test ...' chạy ngay ở gốc, không cần cd. Nếu cần chạy trong thư mục con, dùng '(cd client && lệnh)' hoặc đường dẫn đầy đủ từ gốc."
 SELECTOR_RULES="SELECTOR CHO BƯỚC TEST: nếu bước này tạo hoặc đổi giao diện (id, class, data-*, nút, input, route mới), cuối bước hãy ghi vào 'Trạng thái hiện tại' MỘT dòng 'Selectors: ...' liệt kê các selector chính kèm file chứa chúng (ví dụ 'Selectors: #customFile, #analyzeBtn, .cd-candidate (server/portal/index.html)').
 Nếu bước này là bước viết test cho giao diện đã có: ĐỌC dòng 'Selectors:' trong 'Trạng thái hiện tại' TRƯỚC, chỉ grep code khi còn thiếu selector."
+
+[[ -n "${CONTEXT_RULES:-}" ]] && SAFETY_RULES="$SAFETY_RULES
+
+$CONTEXT_RULES"
 
 NOTES_RULES="LƯU Ý CHO NGƯỜI DUYỆT: khi có điều người duyệt cần biết thì ghi một dòng bắt đầu bằng 'Lưu ý:' vào 'Trạng thái hiện tại' (hoặc vào mục '## Lưu ý' nếu file task có). Ví dụ: chỗ làm lệch plan, phần chưa được kiểm tra hoặc kiểm tra ít hơn mục tiêu, bug đã biết (kể cả test đánh dấu test.fail), việc nên làm tiếp, phát hiện không chặn khi review. Hệ thống chuyển những dòng này lên Telegram; chỉ dòng có tiền tố 'Lưu ý:' hoặc 'Cảnh báo:' mới được chuyển."
 

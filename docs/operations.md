@@ -35,6 +35,17 @@ Rooms created before these keys existed use the defaults above (`kit upgrade` ad
 `run-task.sh` reads it via `scripts/room-env.sh`: Verify takes `DEFAULT_VERIFY_URL` and replaces its port with `APP_PORT`, and task branches are cut from the
 staging branch. Without a `room.env` everything behaves as in the single-project mode.
 
+## Context from sibling repos (`CONTEXT_DIRS`)
+
+A big project often needs the code of other repos next to it (for example a folder holding many services). A headless OpenCode run auto-rejects every read outside the project, so list those folders in `.agents/room.env`, one per line (or separated by `;`), optionally `path|short description`:
+
+```
+CONTEXT_DIRS="/home/me/work/lgc/lgc-core-service|backend core
+/home/me/work/lgc/l2.tms-operation"
+```
+
+What the daemons do with it (`scripts/context-perm.py`, copied to `.agents/bin/` for the manager): Planner, Manager and Dev may **read** those folders; the edit tool is denied there (absolute and relative path rules); `.secrets/` is never readable. `bash` cannot be restricted by OpenCode, so the prompt also says those folders are read-only. Before each call it writes `.agents/context.md` (path, branch, clean or dirty, description, last commit, docs, knowledge graph if `graphify-out/` exists) and tells the agent to read it first. Without `CONTEXT_DIRS` nothing changes and the file is removed. Only the OpenCode engine applies this; Claude Code rooms are not affected. Test: `tools/test-context-perm.sh`.
+
 ## Claude quota
 
 A task costs about two Claude calls (Tech Lead plan, Tech Lead verify/review/merge), plus one more per fix cycle; OpenCode does the heavy coding.
