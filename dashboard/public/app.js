@@ -19,6 +19,7 @@ function toast(msg, err = false) {
 
 const STATE_VI = { splitting: "đang tách việc", pending: "chờ lên plan", planning: "đang lên plan", plan_ready: "plan xong", awaiting_plan: "chờ bạn duyệt plan",
   needs_info: "thiếu thông tin", approved: "đã duyệt", revise: "đang sửa plan", in_progress: "đang làm", done: "xong, chờ ship", shipped: "đã ship", BLOCKED: "bị chặn", cancelled: "đã hủy" };
+const PHASE_VI = { AWAITING_SHIP_APPROVAL: "chờ duyệt" }; const phaseVi = (p) => PHASE_VI[p] || p;
 const STAGE_LABEL = { plan: "Plan", code: "Code", verify: "Verify & review", merge: "Merge" };
 const badge = (state) => `<span class="badge s-${esc(state)}">${esc(STATE_VI[state] || state)}</span>`;
 
@@ -98,7 +99,7 @@ function renderSide() {
   const projs = S.projects.map((p) => `
     <div class="proj ${p.name === name ? "active" : ""}" data-go="p/${encodeURIComponent(p.name)}/tickets" title="${esc(p.path)}">
       <span class="dot ${p.running ? (p.auto_mode ? "work" : "run") : "stop"}" title="${p.running ? (p.auto_mode ? "đang chạy, tự động" : "phòng chạy, tạm dừng") : "phòng đang dừng"}"></span>
-      <div class="nm"><b>${esc(p.name)}</b><small>${p.current ? esc(p.current.id + " · " + (STATE_VI[p.current.state] || p.current.state)) : esc(p.phase || "rảnh")}</small></div>
+      <div class="nm"><b>${esc(p.name)}</b><small>${p.current ? esc(p.current.id + " · " + (STATE_VI[p.current.state] || p.current.state)) : esc(phaseVi(p.phase) || "rảnh")}</small></div>
       <button class="star ${p.default ? "on" : ""}" data-star="${esc(p.name)}" title="${p.default ? "Project mặc định" : "Đặt làm mặc định"}">${p.default ? "★" : "☆"}</button>
     </div>`).join("") || `<div class="empty" style="padding:20px">Chưa có project nào</div>`;
   const nav = name ? `
@@ -189,7 +190,7 @@ async function ticketsView(main, name) {
       <div class="page-head"><h1>${esc(b.project)}</h1>
         <span class="badge ${b.running ? "ok" : ""}">${b.running ? "● phòng đang chạy" : "○ phòng đang dừng"}</span>
         <span class="badge ${b.auto_mode ? "ok" : ""}">${b.auto_mode ? "tự động BẬT" : "tự động tắt"}</span>
-        <span class="badge">${esc(b.phase)}</span>
+        <span class="badge">${esc(phaseVi(b.phase))}</span>
         <span class="badge" title="Ai lên plan">plan: ${esc(b.plan_engine)}${b.plan_model ? " · " + esc(b.plan_model) : ""}</span>
         <span class="grow"></span><span class="chip">topic #${esc(b.topic)} · port ${esc(b.port)}</span></div>
       <div class="stats"><div class="card stat"><b>${open.length}</b><span>đang mở</span></div><div class="card stat"><b style="color:var(--amber)">${waiting.length}</b><span>đang chờ bạn / bị giữ</span></div>
