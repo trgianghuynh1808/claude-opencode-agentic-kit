@@ -65,7 +65,10 @@ def _env_float(dd, key):
     return 0.0
 
 
-def compute(dd, rng="7d"):
+GROUPS = {"planner": ("planner",), "dev": ("dev",), "techlead": ("techlead",), "rest": ("manager", "ask", "other")}
+
+
+def compute(dd, rng="7d", agent="all"):
     pm = _prices(dd)
     now = D.datetime.now()
     since = now - D.timedelta(days=RANGES.get(rng, 7))
@@ -112,7 +115,8 @@ def compute(dd, rng="7d"):
         rows.append(dict(when=w, agent=_usage_kind(r), task=m.group(1) if m else "", prov="claude-code", model=str(r.get("model") or "mặc định"), ch="claude-code",
                          i=int(r.get("input") or 0), o=int(r.get("output") or 0), cr=int(r.get("cache_read") or 0), cw=int(r.get("cache_create") or 0),
                          est=float(r.get("cost_usd") or 0), billed=float(r.get("cost_usd") or 0), dur=0, priced=True, turns=int(r.get("turns") or 0), ok=r.get("ok", True)))
-    view = [r for r in rows if r["when"] >= since]
+    keep = GROUPS.get(agent)
+    view = [r for r in rows if r["when"] >= since and (keep is None or r["agent"] in keep)]
 
     def agg(keyf):
         out = collections.OrderedDict()
@@ -167,7 +171,7 @@ def compute(dd, rng="7d"):
     merged = len([t for t in task_rows if t["total"] > 0])
     api_total = sum(r["est"] for r in view if r["ch"] == "anthropic")
     return dict(
-        now=now.strftime("%Y-%m-%d %H:%M:%S"), range=rng, since=since.strftime("%Y-%m-%d %H:%M"),
+        now=now.strftime("%Y-%m-%d %H:%M:%S"), range=rng, agent=agent if keep else "all", since=since.strftime("%Y-%m-%d %H:%M"),
         totals=pack("all", tot), channels=by_channel, agents=by_agent, models=by_model,
         days=days, per_day_agent={d: {k: round(v, 4) for k, v in per_day[d].items()} for d in days},
         per_day_channel={d: {k: round(v, 4) for k, v in per_day_ch[d].items()} for d in days},

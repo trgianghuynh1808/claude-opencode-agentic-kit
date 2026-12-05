@@ -761,13 +761,14 @@ const CH_NAME = { anthropic: "Claude API (key công ty)", openai: "OpenAI (gói 
 const usd = (n) => "$" + (Number(n) || 0).toFixed((Number(n) || 0) >= 100 ? 0 : 2);
 async function costView(main, name) {
   const base = `/api/p/${encodeURIComponent(name)}`;
-  let range = sessionStorage.getItem("co:range") || "7d", data = null, alive = true, tbl = new Set(JSON.parse(sessionStorage.getItem("co:tbl") || "[]"));
+  let range = sessionStorage.getItem("co:range") || "7d", agent = sessionStorage.getItem("co:agent") || "all", data = null, alive = true, tbl = new Set(JSON.parse(sessionStorage.getItem("co:tbl") || "[]"));
   let timer = null; S.cleanup.push(() => { alive = false; clearTimeout(timer); });
   main.innerHTML = `<div class="page" id="cop" style="max-width:1240px"><div class="page-head"><h1>Chi phí</h1><span class="badge">${esc(name)}</span><span class="grow"></span><span class="chip" id="costat">đang tải…</span></div>
     <div class="filters" id="cofilters">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
+    <div class="filters" id="coagents"><span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Agent</span>${[["all", "Tất cả"], ["planner", "📝 Planner"], ["dev", "⌨️ Dev"], ["techlead", "🛠 Tech Lead"], ["rest", "🧭 Manager, hỏi đáp, khác"]].map(([k, v]) => `<button data-a="${k}">${v}</button>`).join("")}</div>
     <div id="cobody" class="anbody"></div></div>`;
   const root = $("#cop"); wireTips(root); const body = $("#cobody");
-  const setFilters = () => $$("[data-r]", root).forEach((b) => b.classList.toggle("on", b.dataset.r === range)); setFilters();
+  const setFilters = () => { $$("[data-r]", root).forEach((b) => b.classList.toggle("on", b.dataset.r === range)); $$("[data-a]", root).forEach((b) => b.classList.toggle("on", b.dataset.a === agent)); }; setFilters();
   const tile = (l, v, sub, cls = "") => `<div class="card tile ${cls}"><span class="tl">${l}</span><b>${v}</b>${sub ? `<span class="ts">${sub}</span>` : ""}</div>`;
   const card = (id, title, sub, wide) => `<section class="vcard ${wide ? "wide" : ""}"><header><div><h3>${title}</h3><p>${sub}</p></div><button class="btn small" data-tbl="${id}" title="Xem bảng số liệu">⊞ bảng</button></header>
     <div class="cbody" id="b-${id}" ${tbl.has(id) ? "hidden" : ""}></div><div class="ctable" id="t-${id}" ${tbl.has(id) ? "" : "hidden"}></div></section>`;
@@ -782,7 +783,7 @@ async function costView(main, name) {
       : `<div class="card" style="padding:10px 14px;color:var(--dim);font-size:13px">Chưa đặt ngân sách tháng. Thêm <code>BUDGET_USD_MONTH="30"</code> vào <code>.agents/room.env</code> để hiện thanh ngân sách cho Claude API (tháng này đã tiêu ${usd(bg.month_spent)}).</div>`;
     const cacheAll = t.cache_hit;
     body.innerHTML = `${meter}
-      <div class="tiles">${tile("Tổng ước tính", usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), `hôm nay ${usd(bg.today_api)}`)}
+      <div class="tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + ({ planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, hỏi đáp, khác" })[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), `hôm nay ${usd(bg.today_api)}`)}
         ${tile("TB mỗi task (API)", d.avg_task_api ? usd(d.avg_task_api) : "—", "ước tính theo giá niêm yết")}${tile("Cache hit", cacheAll + "%", "token đọc từ cache / tổng input")}
         ${tile("Token vào", fmtNum(t.input + t.cache_read + t.cache_write), `ra ${fmtNum(t.output)}`)}${tile("Chưa có giá", fmtNum(t.unpriced), "lượt gọi model ngoài bảng giá", t.unpriced ? "bad" : "")}</div>
       <div class="vgrid">
@@ -829,14 +830,15 @@ async function costView(main, name) {
   const load = async () => {
     if (!alive) return;
     try {
-      const r = await fetch(`${base}/cost?range=${range}`, { headers: { "x-kit": "1" }, cache: "no-store" });
+      const r = await fetch(`${base}/cost?range=${range}&agent=${agent}`, { headers: { "x-kit": "1" }, cache: "no-store" });
       const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
       if (!alive) return;
-      if (!data || data.hash !== d.hash || data.range !== d.range) { data = d; draw(); } else data = d;
+      if (!data || data.hash !== d.hash || data.range !== d.range || data.agent !== d.agent) { data = d; draw(); } else data = d;
       $("#costat").textContent = `cập nhật ${d.now.slice(11)}`; $("#costat").classList.remove("warn");
     } catch (e) { const el = $("#costat"); if (el) { el.textContent = "lỗi: " + e.message; el.classList.add("warn"); } }
     if (alive) timer = setTimeout(load, 20000);
   };
+  $("#coagents").addEventListener("click", (e) => { const b = e.target.closest("[data-a]"); if (!b || b.dataset.a === agent) return; agent = b.dataset.a; sessionStorage.setItem("co:agent", agent); data = null; setFilters(); clearTimeout(timer); load(); });
   $("#cofilters").addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return; range = b.dataset.r; sessionStorage.setItem("co:range", range); data = null; setFilters(); clearTimeout(timer); load(); });
   let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => data && draw(), 200); };
   window.addEventListener("resize", onResize); S.cleanup.push(() => window.removeEventListener("resize", onResize));

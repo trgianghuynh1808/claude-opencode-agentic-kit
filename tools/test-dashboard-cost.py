@@ -27,4 +27,8 @@ check("task T07 gets verify + plan", d["tasks"][0]["id"] == "T07" and abs(d["tas
 check("budget off by default", d["budget"]["month_usd"] == 0)
 open(".agents/room.env", "w").write('BUDGET_USD_MONTH="30"\n')
 check("BUDGET_USD_MONTH read from room.env", cost.compute(dd, "24h")["budget"]["month_usd"] == 30)
+f = cost.compute(dd, "24h", "planner")
+check("agent filter keeps only the planner", f["totals"]["calls"] == 1 and abs(f["totals"]["est"] - 0.25) < 1e-6 and f["agent"] == "planner")
+check("group 'rest' = manager", cost.compute(dd, "24h", "rest")["totals"]["calls"] == 1)
+check("unknown agent falls back to all", cost.compute(dd, "24h", "zzz")["totals"]["calls"] == 3)
 print("PASSED" if ok else "FAILED"); sys.exit(0 if ok else 1)

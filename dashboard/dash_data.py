@@ -1156,7 +1156,7 @@ def main(argv):
         spec = importlib.util.spec_from_file_location("dash_cost", os.path.join(HERE, "cost.py"))
         cm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cm)
-        out = cm.compute(sys.modules[__name__], a[0] if a else "7d")
+        out = cm.compute(sys.modules[__name__], a[0] if a else "7d", a[1] if len(a) > 1 else "all")
     elif c == "plans":
         out = cmd_plans()
     elif c == "plan-item":
