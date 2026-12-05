@@ -727,10 +727,10 @@ def cmd_config_sh_write(new_text):
 # ---------- agents: which method (Claude Code / OpenCode) and which model each role runs on ----------
 def role_of_usage(row):
     label = str(row.get("label", ""))
+    if "plan: tổng hợp" in label or "plan: tìm hiểu" in label:
+        return "ASK"
     if row.get("role") == "manager":
         return "MANAGER"
-    if "plan: tìm hiểu" in label:
-        return "ASK"
     if "lên plan" in label or "sửa plan" in label or "tách task" in label:
         return "PLAN"
     if "verify" in label:

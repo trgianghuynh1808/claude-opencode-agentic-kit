@@ -92,7 +92,7 @@ The terminal shows the end of the file (100 KB to 4 MB, cut on a line boundary),
 | Tech Lead · Lên plan | plan, plan revisions, splitting a long request | no |
 | Tech Lead · Verify, review, merge | typecheck, tests, browser check, review, squash merge | no |
 | Tech Lead · Hỏi đáp /plan | answering `/plan` questions | yes |
-| Manager · lượt AI | the summary of a `/plan` answer and a few small calls (the rest of the Manager is plain code) | yes |
+| Manager · lượt AI | a few small calls (the rest of the Manager is plain code). The summary of a `/plan` answer is set here too, but its calls and cost are counted in the **Planner** card's 7 days | yes |
 | Dev | OpenCode writing the code: model per difficulty `[dễ] [vừa] [khó]` and per folder rules for `[vừa]` (saved into `.agents/config.sh`, comments kept) | n/a |
 
 Per role: **Phương thức** (Claude Code or OpenCode) and **Model**, whose list depends on the method: Claude → `mặc định | haiku | sonnet | opus`; OpenCode → every model `opencode models` lists, grouped by provider with `openai` first. The other method's model is kept, so switching back needs no re-selection. Each card shows what the role *really* runs on, and the last 7 days (calls per engine, tokens, Claude cost). **Thử model** sends a one-word question to the chosen OpenCode model (is it connected, how fast).
