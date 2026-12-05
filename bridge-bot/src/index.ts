@@ -33,10 +33,10 @@ if (!BOT_TOKEN) {
 const DISCOVERY = !ADMIN_USER_ID || !CHAT_ID || !Number.isFinite(ADMIN_USER_ID) || !Number.isFinite(CHAT_ID);
 
 interface Room { topicId: number; name: string; path: string }
-type Role = "manager" | "techlead" | "dev";
+type Role = "manager" | "planner" | "techlead" | "dev";
 interface OutboxMessage { text?: string; images?: string[]; requires?: string; from?: Role; task?: string }
 
-const ROLE_LABEL: Record<Role, string> = { manager: "🧭 Manager", techlead: "🛠 Tech Lead", dev: "⌨️ Senior Dev" };
+const ROLE_LABEL: Record<Role, string> = { manager: "🧭 Manager", planner: "📝 Planner", techlead: "🛠 Tech Lead", dev: "⌨️ Senior Dev" };
 
 // ---------- helpers ----------
 async function loadRooms(): Promise<Room[]> {
@@ -230,6 +230,7 @@ const bot = new Bot(BOT_TOKEN, botOptions);
 guardApi(bot.api, "manager");
 const roleApis: Record<Role, Bot["api"]> = {
   manager: bot.api,
+  planner: process.env.BOT_TOKEN_PLANNER ? guardApi(new Bot(process.env.BOT_TOKEN_PLANNER, botOptions).api, "planner") : bot.api,
   techlead: process.env.BOT_TOKEN_TECHLEAD ? guardApi(new Bot(process.env.BOT_TOKEN_TECHLEAD, botOptions).api, "techlead") : bot.api,
   dev: process.env.BOT_TOKEN_DEV ? guardApi(new Bot(process.env.BOT_TOKEN_DEV, botOptions).api, "dev") : bot.api,
 };

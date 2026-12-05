@@ -107,6 +107,7 @@ function renderSide() {
       <a href="#/p/${encodeURIComponent(name)}/tickets" class="${page === "tickets" ? "active" : ""}">🎫 Tickets</a>
       <a href="#/p/${encodeURIComponent(name)}/agents" class="${page === "agents" ? "active" : ""}">🤖 Agents</a>
       <a href="#/p/${encodeURIComponent(name)}/analyze" class="${page === "analyze" ? "active" : ""}">📊 Analyze</a>
+      <a href="#/p/${encodeURIComponent(name)}/cost" class="${page === "cost" ? "active" : ""}">💰 Chi phí</a>
       <a href="#/p/${encodeURIComponent(name)}/plans" class="${page === "plans" ? "active" : ""}">📝 Plan &amp; hỏi đáp</a>
       <a href="#/p/${encodeURIComponent(name)}/logs" class="${page === "logs" ? "active" : ""}">📜 Logs</a>
       <a href="#/p/${encodeURIComponent(name)}/config" class="${page === "config" ? "active" : ""}">⚙️ Config &amp; Upgrade</a>
@@ -140,6 +141,7 @@ async function render() {
     if (r[2] === "t" && r[3]) return ticketView(main, r[1], r[3]);
     if (r[2] === "agents") return agentsView(main, r[1]);
     if (r[2] === "analyze") return analyzeView(main, r[1]);
+    if (r[2] === "cost") return costView(main, r[1]);
     if (r[2] === "plans") return plansView(main, r[1], r[3]);
     if (r[2] === "logs") return logsView(main, r[1], r[3]);
     if (r[2] === "config") return configView(main, r[1]);
@@ -766,6 +768,95 @@ async function analyzeView(main, name) {
   let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => data && draw(), 200); };
   window.addEventListener("resize", onResize); S.cleanup.push(() => window.removeEventListener("resize", onResize));
   loop();
+}
+
+// ---------- cost: every AI call of the room priced, by agent / channel / model / day / task. Polls every 20 s (cheap; the DB is read-only). ----------
+const AGENT_COLOR = { planner: SLOT[0], dev: SLOT[1], techlead: SLOT[2], manager: SLOT[3], ask: SLOT[3], other: SLOT[3] };
+const AGENT_NAME = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", manager: "Manager", ask: "Hỏi đáp /plan", other: "Khác" };
+const CH_NAME = { anthropic: "Claude API (key công ty)", openai: "OpenAI (gói Plus, quy đổi)", "claude-code": "Claude Code (gói claude.ai)", other: "Khác (chưa có giá)" };
+const usd = (n) => "$" + (Number(n) || 0).toFixed((Number(n) || 0) >= 100 ? 0 : 2);
+async function costView(main, name) {
+  const base = `/api/p/${encodeURIComponent(name)}`;
+  let range = sessionStorage.getItem("co:range") || "7d", data = null, alive = true, tbl = new Set(JSON.parse(sessionStorage.getItem("co:tbl") || "[]"));
+  let timer = null; S.cleanup.push(() => { alive = false; clearTimeout(timer); });
+  main.innerHTML = `<div class="page" id="cop" style="max-width:1240px"><div class="page-head"><h1>Chi phí</h1><span class="badge">${esc(name)}</span><span class="grow"></span><span class="chip" id="costat">đang tải…</span></div>
+    <div class="filters" id="cofilters">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
+    <div id="cobody" class="anbody"></div></div>`;
+  const root = $("#cop"); wireTips(root); const body = $("#cobody");
+  const setFilters = () => $$("[data-r]", root).forEach((b) => b.classList.toggle("on", b.dataset.r === range)); setFilters();
+  const tile = (l, v, sub, cls = "") => `<div class="card tile ${cls}"><span class="tl">${l}</span><b>${v}</b>${sub ? `<span class="ts">${sub}</span>` : ""}</div>`;
+  const card = (id, title, sub, wide) => `<section class="vcard ${wide ? "wide" : ""}"><header><div><h3>${title}</h3><p>${sub}</p></div><button class="btn small" data-tbl="${id}" title="Xem bảng số liệu">⊞ bảng</button></header>
+    <div class="cbody" id="b-${id}" ${tbl.has(id) ? "hidden" : ""}></div><div class="ctable" id="t-${id}" ${tbl.has(id) ? "" : "hidden"}></div></section>`;
+  const draw = () => {
+    const d = data, t = d.totals, y = main.scrollTop, bg = d.budget, tables = {};
+    const api = d.channels.find((c) => c.key === "anthropic"), apiEst = api ? api.est : 0;
+    const pct = bg.month_usd > 0 ? Math.min(100, (100 * bg.month_spent) / bg.month_usd) : 0;
+    const meter = bg.month_usd > 0
+      ? `<div class="card" style="padding:12px 14px"><div style="display:flex;justify-content:space-between;font-size:13px"><span>Ngân sách tháng ${esc(bg.month_label)} (Claude API)</span><b>${usd(bg.month_spent)} / ${usd(bg.month_usd)} · ${pct.toFixed(0)}%</b></div>
+         <div style="height:8px;background:var(--line);border-radius:4px;margin-top:8px;overflow:hidden"><div style="height:8px;width:${pct}%;background:${pct >= 90 ? "var(--crit)" : pct >= 70 ? "var(--warn, var(--series-4))" : "var(--series-1)"}"></div></div>
+         <div class="ts" style="margin-top:6px;color:var(--dim)">${pct >= 90 ? "⚠️ Gần chạm ngân sách. Quay về OpenAI: model-profile use openai" : "Đặt ngân sách trong room.env: BUDGET_USD_MONTH"}. Hóa đơn thật: Claude Console.</div></div>`
+      : `<div class="card" style="padding:10px 14px;color:var(--dim);font-size:13px">Chưa đặt ngân sách tháng. Thêm <code>BUDGET_USD_MONTH="30"</code> vào <code>.agents/room.env</code> để hiện thanh ngân sách cho Claude API (tháng này đã tiêu ${usd(bg.month_spent)}).</div>`;
+    const cacheAll = t.cache_hit;
+    body.innerHTML = `${meter}
+      <div class="tiles">${tile("Tổng ước tính", usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), `hôm nay ${usd(bg.today_api)}`)}
+        ${tile("TB mỗi task (API)", d.avg_task_api ? usd(d.avg_task_api) : "—", "ước tính theo giá niêm yết")}${tile("Cache hit", cacheAll + "%", "token đọc từ cache / tổng input")}
+        ${tile("Token vào", fmtNum(t.input + t.cache_read + t.cache_write), `ra ${fmtNum(t.output)}`)}${tile("Chưa có giá", fmtNum(t.unpriced), "lượt gọi model ngoài bảng giá", t.unpriced ? "bad" : "")}</div>
+      <div class="vgrid">
+        ${card("agent", "Theo agent", "Tiền ước tính của từng vai trong khoảng đã chọn", false)}${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}
+        ${card("day", "Theo ngày", "Cột chồng theo agent (Manager, hỏi đáp và khác gộp chung)", true)}
+        ${card("model", "Theo model", "Xếp theo tiền, kèm cache hit và thời gian trung bình mỗi lượt", true)}
+        ${card("task", "Theo task", "Gộp Planner, Dev, Tech Lead cho từng task: biết task nào đắt", true)}
+        ${card("top", "12 lượt gọi đắt nhất", "Thường là lượt đọc lại nhiều file hoặc cache không ăn", true)}
+      </div>
+      <p class="muted" style="font-size:12px">${d.notes.map(esc).join(" · ")} Chưa gán task: ${usd(d.unattributed)}. Cập nhật ${esc(d.now.slice(11))}.</p>`;
+    wireTips(root);
+    const ag = d.agents;
+    hbars($("#b-agent"), ag.map((a) => ({ label: a.label, value: a.est, text: `${usd(a.est)} · ${a.calls} lượt`, color: AGENT_COLOR[a.key] || SLOT[3],
+      tip: { title: a.label, rows: [{ label: "ước tính", value: usd(a.est), color: AGENT_COLOR[a.key] }, { label: "lượt gọi", value: String(a.calls) }, { label: "cache hit", value: a.cache_hit + "%" }, { label: "TB mỗi lượt", value: a.avg_sec ? fmtDur(a.avg_sec) : "—" }] } })), { labelW: 130, aria: "chi phí theo agent" });
+    tables.agent = table(["Agent", "Lượt", "Input", "Cache đọc", "Output", "Ước tính", "Cache hit"], ag.map((a) => [a.label, a.calls, fmtNum(a.input), fmtNum(a.cache_read), fmtNum(a.output), usd(a.est), a.cache_hit + "%"]));
+    hbars($("#b-chan"), d.channels.map((c) => ({ label: CH_NAME[c.key] || c.key, value: c.est, text: `${usd(c.est)} · ${c.calls} lượt`, color: SLOT[0] })), { labelW: 170, aria: "chi phí theo kênh" });
+    tables.chan = table(["Kênh", "Lượt", "Ước tính"], d.channels.map((c) => [CH_NAME[c.key] || c.key, c.calls, usd(c.est)]));
+    const grp = ["planner", "dev", "techlead", "rest"], gname = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, hỏi đáp, khác" };
+    const val = (day, g) => g === "rest" ? ["manager", "ask", "other"].reduce((a, k) => a + ((d.per_day_agent[day] || {})[k] || 0), 0) : (d.per_day_agent[day] || {})[g] || 0;
+    const ser = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], values: d.days.map((day) => val(day, g)) }));
+    columns($("#b-day"), d.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), ser, { yFmt: usd, height: 240, aria: "chi phí mỗi ngày theo agent",
+      tipFor: (i) => ({ title: d.days[i], rows: ser.map((s) => ({ label: s.label, value: usd(s.values[i]), color: s.color })).concat([{ label: "tổng", value: usd(ser.reduce((a, s) => a + s.values[i], 0)) }]) }) });
+    $("#b-day").insertAdjacentHTML("afterbegin", legend(ser.map((s) => ({ label: s.label, color: s.color }))));
+    tables.day = table(["Ngày", ...ser.map((s) => s.label), "Tổng"], d.days.map((day, i) => [day, ...ser.map((s) => usd(s.values[i])), usd(ser.reduce((a, s) => a + s.values[i], 0))]));
+    hbars($("#b-model"), d.models.filter((m) => m.est > 0).map((m) => ({ label: m.key, value: m.est, text: `${usd(m.est)} · ${m.calls} lượt`, color: SLOT[0],
+      tip: { title: m.key, rows: [{ label: "ước tính", value: usd(m.est) }, { label: "cache hit", value: m.cache_hit + "%" }, { label: "TB mỗi lượt", value: m.avg_sec ? fmtDur(m.avg_sec) : "—" }] } })), { labelW: 210, aria: "chi phí theo model" });
+    tables.model = table(["Model", "Kênh", "Lượt", "Input", "Cache đọc", "Cache ghi", "Output", "Ước tính", "Cache hit", "TB/lượt", "Ghi chú"],
+      d.models.map((m) => [m.key, CH_NAME[m.channel] || m.channel, m.calls, fmtNum(m.input), fmtNum(m.cache_read), fmtNum(m.cache_write), fmtNum(m.output), usd(m.est), m.cache_hit + "%", m.avg_sec ? fmtDur(m.avg_sec) : "—", m.unpriced ? "chưa có giá" : ""]));
+    const tk = d.tasks.slice(-14);
+    hstack($("#b-task"), tk.map((x) => { const parts = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], value: g === "rest" ? ["manager", "ask", "other"].reduce((a, k) => a + (x.by_agent[k] || 0), 0) : x.by_agent[g] || 0 }));
+      return { label: x.id, parts, total: x.total, tip: { title: `${x.id} · ${x.calls} lượt`, rows: parts.filter((p) => p.value > 0).map((p) => ({ label: p.label, value: usd(p.value), color: p.color })).concat([{ label: "tổng", value: usd(x.total) }]) } }; }), { aria: "chi phí theo task" });
+    $("#b-task").insertAdjacentHTML("afterbegin", legend(grp.map((g, i) => ({ label: gname[g], color: SLOT[i] }))));
+    tables.task = table(["Task", "Bắt đầu", "Lượt", "Planner", "Dev", "Tech Lead", "Tổng"], d.tasks.map((x) => [x.id, x.first, x.calls, usd(x.by_agent.planner), usd(x.by_agent.dev), usd(x.by_agent.techlead), usd(x.total)]));
+    tables.top = table(["Lúc", "Agent", "Task", "Model", "Input", "Cache đọc", "Output", "Thời gian", "Ước tính"], d.top_calls.map((x) => [x.when, AGENT_NAME[x.agent] || x.agent, x.task || "—", x.model, fmtNum(x.input), fmtNum(x.cache_read), fmtNum(x.output), x.sec ? fmtDur(x.sec) : "—", usd(x.est)]));
+    $("#b-top").innerHTML = tables.top;
+    for (const id of Object.keys(tables)) $(`#t-${id}`).innerHTML = tables[id];
+    $$("[data-tbl]", body).forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.tbl, on = tbl.has(id) ? (tbl.delete(id), false) : (tbl.add(id), true);
+      $(`#b-${id}`).hidden = on; $(`#t-${id}`).hidden = !on; b.classList.toggle("on", on); sessionStorage.setItem("co:tbl", JSON.stringify([...tbl]));
+    }));
+    $$("[data-tbl]", body).forEach((b) => b.classList.toggle("on", tbl.has(b.dataset.tbl)));
+    main.scrollTop = y;
+  };
+  const load = async () => {
+    if (!alive) return;
+    try {
+      const r = await fetch(`${base}/cost?range=${range}`, { headers: { "x-kit": "1" }, cache: "no-store" });
+      const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      if (!alive) return;
+      if (!data || data.hash !== d.hash || data.range !== d.range) { data = d; draw(); } else data = d;
+      $("#costat").textContent = `cập nhật ${d.now.slice(11)}`; $("#costat").classList.remove("warn");
+    } catch (e) { const el = $("#costat"); if (el) { el.textContent = "lỗi: " + e.message; el.classList.add("warn"); } }
+    if (alive) timer = setTimeout(load, 20000);
+  };
+  $("#cofilters").addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return; range = b.dataset.r; sessionStorage.setItem("co:range", range); data = null; setFilters(); clearTimeout(timer); load(); });
+  let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => data && draw(), 200); };
+  window.addEventListener("resize", onResize); S.cleanup.push(() => window.removeEventListener("resize", onResize));
+  load();
 }
 
 // ---------- boot ----------

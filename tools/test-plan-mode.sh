@@ -56,7 +56,7 @@ inbox '{"command":"/plan","args":"câu hỏi thứ hai"}' q2
 wait_for 'texts | grep -q FINAL_ANSWER_MARKER' 80
 OUT="$(texts)"
 check "tells the user the question was received (Manager)"   'grep -q "^\[manager\] Mình nhận câu hỏi rồi" <<<"$OUT"'
-check "Tech Lead announces it is reading"                   'grep -q "^\[techlead\] Mình bắt đầu đọc repo" <<<"$OUT"'
+check "Tech Lead announces it is reading"                   'grep -q "^\[planner\] Mình bắt đầu đọc repo" <<<"$OUT"'
 check "/status is answered while the plan runs (background)" 'grep -n "Tình hình dự án" <<<"$OUT" | head -1 | cut -d: -f1 | { read -r a; b=$(grep -n FINAL_ANSWER_MARKER <<<"$OUT" | head -1 | cut -d: -f1); (( a < b )); }'
 check "a second /plan while one is running is refused"      'grep -q "đang xử lý một câu hỏi khác" <<<"$OUT"'
 check "the final answer comes from the Manager"             'grep -q "^\[manager\] \*\*Trả lời\*\* FINAL_ANSWER_MARKER" <<<"$OUT"'
@@ -77,12 +77,12 @@ check "the repo is untouched (no commit, no branch, clean tree)" '[[ "$(git rev-
 echo "failure paths:"
 touch "$KT/fail-tl"; rm -f "$KT/count"; find .agents/outbox -maxdepth 1 -name '*.json' -delete
 inbox '{"command":"/plan","args":"hỏi khi Tech Lead lỗi"}' f1
-wait_for 'texts | grep -q "Tech Lead tìm hiểu bị lỗi"' 40
-check "Tech Lead failure is reported and the Manager is not called" 'texts | grep -q "Tech Lead tìm hiểu bị lỗi" && [[ "$(cat "$KT/count")" == 1 ]]'
+wait_for 'texts | grep -q "Planner tìm hiểu bị lỗi"' 40
+check "Tech Lead failure is reported and the Manager is not called" 'texts | grep -q "Planner tìm hiểu bị lỗi" && [[ "$(cat "$KT/count")" == 1 ]]'
 rm -f "$KT/fail-tl"; touch "$KT/fail-mgr"; rm -f "$KT/count"; find .agents/outbox -maxdepth 1 -name '*.json' -delete
 wait_for '[[ ! -f .agents/plan.pid ]]' 20
 inbox '{"command":"/plan","args":"hỏi khi Manager lỗi"}' f2
 wait_for 'texts | grep -q TL_FINDINGS_MARKER' 60
-check "Manager failure still delivers the Tech Lead findings" 'texts | grep -q "TL_FINDINGS_MARKER" && texts | grep -q "nguyên phân tích của Tech Lead"'
+check "Manager failure still delivers the Tech Lead findings" 'texts | grep -q "TL_FINDINGS_MARKER" && texts | grep -q "nguyên phân tích của Planner"'
 
 [[ $fail == 0 ]] && echo "OK" || { echo "FAILED"; exit 1; }

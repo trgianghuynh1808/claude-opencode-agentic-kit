@@ -107,11 +107,11 @@ echo "auto mode and blocked plans:"
 clearbox; sed -i.bak 's/^PLAN_APPROVAL=.*/PLAN_APPROVAL="auto"/' .agents/room.env; rm -f .agents/room.env.bak
 board T03 plan_ready task-03-auto; git checkout -q -b task/task-03-auto; mkplan task-03-auto ""; git add -A; git commit -qm "plan: task-03-auto"
 OPS progress task-03-auto >/dev/null
-check "auto: same card from the Tech Lead, no buttons, state untouched" 'grep -q "^\[techlead||\]" <<<"$(alltext)" && grep -q "tự duyệt" <<<"$(alltext)" && [[ "$(state T03)" == plan_ready ]]'
+check "auto: same card from the Tech Lead, no buttons, state untouched" 'grep -q "^\[planner||\]" <<<"$(alltext)" && grep -q "tự duyệt" <<<"$(alltext)" && [[ "$(state T03)" == plan_ready ]]'
 clearbox; sed -i.bak 's/^PLAN_APPROVAL=.*/PLAN_APPROVAL="ask"/' .agents/room.env; rm -f .agents/room.env.bak
 board T04 plan_ready task-04-env; git checkout -q -b task/task-04-env; mkplan task-04-env ""; sed -i.bak 's#`README.md` → mô tả#`.env` → đổi key#' .agents/tasks/*task-04-env.md; rm -f .agents/tasks/*.bak; git add -A; git commit -qm "plan: task-04-env"
 OPS progress task-04-env >/dev/null
-check "a blocked plan gets no buttons and is left to the daemon to block" 'grep -q "^\[techlead||\]" <<<"$(alltext)" && grep -q "chặn plan này" <<<"$(alltext)" && [[ "$(state T04)" == plan_ready ]]'
+check "a blocked plan gets no buttons and is left to the daemon to block" 'grep -q "^\[planner||\]" <<<"$(alltext)" && grep -q "chặn plan này" <<<"$(alltext)" && [[ "$(state T04)" == plan_ready ]]'
 
 
 echo "auto mode (default): critical plans are held, soft doubts are not:"

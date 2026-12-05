@@ -448,6 +448,7 @@ async function api(req, res, url) {
         res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-disposition": `attachment; filename="${project.name}-${path.basename(file)}"`, "cache-control": "no-store" });
         return fs.createReadStream(file).pipe(res);
       }
+      if (sub === "cost" && method === "GET") { const r = url.searchParams.get("range") || "7d"; return json(res, 200, await py(project, ["cost", ["24h", "7d", "30d", "all"].includes(r) ? r : "7d"])); }
       if (sub === "plans" && method === "GET") return json(res, 200, await py(project, ["plans"]));
       if ((s = sub.match(/^plans\/(\d{8}-\d{6})$/)) && method === "GET") return json(res, 200, await py(project, ["plan-item", s[1]]));
       if (sub === "agents" && method === "GET") return json(res, 200, await py(project, ["agents"]));

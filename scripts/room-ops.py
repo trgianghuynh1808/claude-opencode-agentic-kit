@@ -76,7 +76,7 @@ HELP = ("Mình chỉ hiểu mấy lệnh này thôi nha 😅\n"
         "- `/clear` · dọn board và trạng thái cũ (lưu bản sao board)\n"
         "- `/clearlog` · dọn log chạy (giữ vài trăm dòng cuối)\n"
         "- `@tên` trong `/task` hoặc `/revise` · đính kèm file hoặc thư mục trong Downloads/Desktop (`@Succulents`, `@\"~/Downloads/tên có dấu cách\"`); `/ls` xem có gì\n"
-        "- `/epic <việc dài>` · giao một việc dài nhiều ý, Tech Lead tách thành các task có thứ tự phụ thuộc\n"
+        "- `/epic <việc dài>` · giao một việc dài nhiều ý, Planner tách thành các task có thứ tự phụ thuộc\n"
         "- `/stop` · dừng lại\n"
         "- `/resume` · chạy tiếp · `/resume T03` thử lại đúng một task bị chặn\n"
         "- `/ship` · đưa lên main\n"
@@ -84,7 +84,7 @@ HELP = ("Mình chỉ hiểu mấy lệnh này thôi nha 😅\n"
 
 STATE_VI = {"splitting": "đang tách thành các việc nhỏ", "pending": "chờ lên plan", "planning": "đang lên plan", "plan_ready": "plan xong, đang kiểm tra",
             "awaiting_plan": "chờ bạn duyệt plan", "needs_info": "thiếu ngữ cảnh, chờ bạn bổ sung", "approved": "bạn đã duyệt, chờ tới lượt",
-            "revise": "Tech Lead đang sửa plan", "cancelled": "đã hủy",
+            "revise": "Planner đang sửa plan", "cancelled": "đã hủy",
             "in_progress": "OpenCode đang code", "done": "xong, chờ ship", "shipped": "đã ship", "BLOCKED": "bị chặn"}
 
 
@@ -140,6 +140,7 @@ CONFIG = [
     ("chat", "CHAT_WITH_CLAUDE", "Chat With Claude", "bool", "false", "bật = Claude trả lời tin thường (tốn quota)"),
     ("model_manager", "MODEL_MANAGER", "Manager Model", "model", "", "haiku, sonnet, opus hoặc id đầy đủ; `default` = mặc định của claude"),
     ("model_techlead", "MODEL_TECHLEAD", "Tech Lead Model", "model", "", "như trên"),
+    ("model_planner", "MODEL_PLANNER", "Planner Model", "model", "", "model Claude của Planner (lên/sửa plan, tách task, /plan); trống = như Tech Lead"),
     ("push_staging", "PUSH_STAGING", "Push Staging", "bool", "false", "bật = sau mỗi lần merge, đẩy nhánh staging lên GitHub để link commit của ticket mở được ngay (không thì chỉ có sau /ship)"),
     ("plan_engine", "PLAN_ENGINE", "Plan Engine", ("claude", "opencode"), "claude", "ai lên plan (và sửa plan): claude = Tech Lead Claude · opencode = OpenCode với `plan_model` (đỡ quota Claude; verify/review/merge vẫn là Claude)"),
     ("plan_model", "PLAN_MODEL", "Plan Model", "model", "", "model cho plan khi `plan_engine opencode`, dạng provider/model (xem `opencode models`), ví dụ openai/gpt-..."),
@@ -301,7 +302,7 @@ def status_text():
     pretty = {"Plan Approval": lambda v: "bạn duyệt plan" if v == "ask" else "tự duyệt", "Commit Links": lambda v: "bật" if v == "ON" else "tắt",
               "Auto Split": lambda v: {"lines": "mỗi dòng một task", "smart": "tự tách việc dài"}.get(v, "Claude tách"), "Chat With Claude": lambda v: "bật" if v == "ON" else "tắt", "Push Staging": lambda v: "bật" if v == "ON" else "tắt"}
     names = {"Plan Approval": "Duyệt plan", "Commit Links": "Link commit", "Auto Split": "Tách /auto", "Chat With Claude": "Claude trả lời tin thường",
-             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Split Min Chars": "Độ dài tối thiểu để tách", "Plan Engine": "Ai lên plan", "Push Staging": "Đẩy staging lên GitHub", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
+             "Manager Model": "Model Manager", "Tech Lead Model": "Model Tech Lead", "Planner Model": "Model Planner", "Split Min Chars": "Độ dài tối thiểu để tách", "Plan Engine": "Ai lên plan", "Push Staging": "Đẩy staging lên GitHub", "Plan Model": "Model lên plan", "Max Fix Cycles": "Vòng sửa tối đa", "Keep Shipped": "Giữ task đã ship",
              "Dev Port": "Cổng dev"}
     for label, value in config_pairs(e):
         shown = pretty.get(label, lambda v: v)(value)
@@ -443,7 +444,7 @@ def cmd_resume(arg=""):
             return f"**{key}** đang ở trạng thái **{STATE_VI.get(t['state'], t['state'])}**, không bị chặn nên không cần `/resume` 🙂{hint}"
         finish([t])
         wait = f" Mình đang làm **{busy[0]['id']}**, xong sẽ tới **{key}** ngay." if busy else " Mình chạy lại ngay nè."
-        return f"Thử lại **{key}** thôi! ▶️{wait}" + (" Mình đã chuyển ghi chú của bạn cho Tech Lead." if note else "")
+        return f"Thử lại **{key}** thôi! ▶️{wait}" + (" Mình đã chuyển ghi chú của bạn cho Planner." if note else "")
 
     blocked = [t for t in open_tasks if t["state"] == "BLOCKED"]
     if running:
@@ -1660,7 +1661,7 @@ def cmd_skipped_notice():
         if t["state"] == "needs_info":
             qf = f"{AG}/plan-feedback/{t['slug']}.question.md"
             q = open(qf, encoding="utf8").read().strip() if os.path.exists(qf) else "Tech Lead chưa ghi rõ câu hỏi, bạn hỏi lại bằng `/plan`."
-            emit("techlead", f"Mình thiếu ngữ cảnh để lên plan **{t['id']}** ❓\n\n{q}\n\nBạn trả lời bằng `/revise {t['id']} <thông tin>` để mình lập plan lại, hoặc `/reject {t['id']}` để bỏ. Trong lúc đó mình làm task kế tiếp nhé.")
+            emit("planner", f"Mình thiếu ngữ cảnh để lên plan **{t['id']}** ❓\n\n{q}\n\nBạn trả lời bằng `/revise {t['id']} <thông tin>` để mình lập plan lại, hoặc `/reject {t['id']}` để bỏ. Trong lúc đó mình làm task kế tiếp nhé.")
         else:
             emit("manager", f"**{t['id']}** đang bị chặn 🚧 nên mình bỏ qua và làm task kế tiếp. Xem `board.md` và log, khi muốn thử lại bạn gõ `/resume`.")
         n += 1
@@ -1706,7 +1707,7 @@ def cmd_preflight(task_id):
     log_line(lines, f"{t['id']}: thiếu ngữ cảnh rõ ràng, hỏi bạn luôn (không gọi Claude).")
     write_board(lines)
     mark_notice(f"skip-{t['id']}-needs_info")   # this message is the notice: the queue must not send a second one
-    emit("techlead", f"Mình thiếu ngữ cảnh để lên plan **{t['id']}** ❓\n\n{q}\n\n"
+    emit("planner", f"Mình thiếu ngữ cảnh để lên plan **{t['id']}** ❓\n\n{q}\n\n"
          f"Bạn trả lời bằng `/revise {t['id']} <thông tin>` để mình lập plan lại, hoặc `/reject {t['id']}` để bỏ.")
     return "ASK"
 
@@ -2230,7 +2231,7 @@ def _cmd_progress(slug, flush=False):
             write_board(fresh)
             emit("manager", card, requires="APPROVE_PLAN", task=t["id"])
         else:
-            emit("techlead", card)
+            emit("planner", card)
         st["plan"] = True
         sent += 1
 
@@ -2382,7 +2383,7 @@ def cmd_usage(days=1):
     if rows:
         out.append(f"🧠 **Claude** · {label}")
         out.append(line("tổng", rows))
-        for role in ("manager", "techlead"):
+        for role in ("manager", "planner", "techlead"):
             rs = [r for r in rows if r.get("role") == role]
             if rs:
                 out.append(line(role, rs))

@@ -53,7 +53,7 @@ echo $$ > "$LOCK"
 PROGRESS_PID=""; PLAN_PID=""; LAST_TEXT=""
 trap '[[ -n "$PROGRESS_PID" ]] && { pkill -P "$PROGRESS_PID" 2>/dev/null; kill "$PROGRESS_PID" 2>/dev/null; }; [[ -n "$PLAN_PID" ]] && { pkill -P "$PLAN_PID" 2>/dev/null; kill "$PLAN_PID" 2>/dev/null; rm -f "$AG/plan.pid"; }; rm -f "$LOCK"; exit 0' INT TERM EXIT
 
-c_role() { case "$1" in manager) printf '\033[36m' ;; techlead) printf '\033[33m' ;; *) printf '\033[90m' ;; esac; }
+c_role() { case "$1" in manager) printf '\033[36m' ;; techlead) printf '\033[33m' ;; planner) printf '\033[35m' ;; *) printf '\033[90m' ;; esac; }
 log() {
   printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$LOGDIR/manager.log"
   printf '\033[90m%s\033[0m %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$ACTIVITY"
@@ -68,8 +68,8 @@ room_env() {   # nạp lại mỗi vòng để thấy thay đổi mới
   source "$AG/room.env"
   AUTO_MODE="${AUTO_MODE:-false}"; STAGING_BRANCH="${STAGING_BRANCH:-staging}"; MAIN_BRANCH="${MAIN_BRANCH:-main}"
   MAX_FIX_CYCLES="${MAX_FIX_CYCLES:-2}"; PLAN_APPROVAL="${PLAN_APPROVAL:-auto}"
-  MODEL_MANAGER="${MODEL_MANAGER:-}"; MODEL_TECHLEAD="${MODEL_TECHLEAD:-}"
-  MAX_TURNS_MANAGER="${MAX_TURNS_MANAGER:-20}"; MAX_TURNS_TECHLEAD="${MAX_TURNS_TECHLEAD:-150}"; MAX_TURNS_PLAN="${MAX_TURNS_PLAN:-40}"
+  MODEL_MANAGER="${MODEL_MANAGER:-}"; MODEL_TECHLEAD="${MODEL_TECHLEAD:-}"; MODEL_PLANNER="${MODEL_PLANNER:-}"
+  MAX_TURNS_MANAGER="${MAX_TURNS_MANAGER:-20}"; MAX_TURNS_TECHLEAD="${MAX_TURNS_TECHLEAD:-150}"; MAX_TURNS_PLANNER="${MAX_TURNS_PLANNER:-}"; MAX_TURNS_PLAN="${MAX_TURNS_PLAN:-40}"
   SPLIT_MAX_TASKS=8
   PLAN_ENGINE="${PLAN_ENGINE:-claude}"; PLAN_MODEL="${PLAN_MODEL:-}"   # PLAN_ENGINE=opencode + PLAN_MODEL=provider/model: OpenCode lên/sửa plan thay cho Claude
 }
@@ -144,10 +144,14 @@ engines_expired() {
 
 # Biến tạm cho một lần gọi:  CUR_SLUG=<slug> báo tiến độ trong lúc Tech Lead làm việc · RC_TOOLS="Read,Grep,Glob" chỉ cho các công cụ này
 # (RC_TOOLS="" = không công cụ nào; khi đặt thì KHÔNG dùng CLAUDE_FLAGS) · RC_TURNS=<n> đổi giới hạn lượt · RC_QUIET=1 không gửi tin ▶/⚠ · kết quả để ở LAST_TEXT
-run_claude() { # vai(manager|techlead) prompt [nhãn]
+run_claude() { # vai(manager|techlead|planner) prompt [nhãn]
   local role="$1" label="${3:-$1}" col model turns raw text crc prc rc
+  # Planner tách khỏi Tech Lead: lên/sửa plan, tách task và /plan hỏi đáp chạy dưới vai planner; Tech Lead chỉ còn verify/review/merge.
+  if [[ "$role" == techlead ]]; then case "$label" in *"lên plan"*|*"sửa plan"*|*"tách task"*|*"plan: tìm hiểu"*) role=planner ;; esac; fi
   col="$(c_role "$role")"
-  if [[ "$role" == techlead ]]; then model="$MODEL_TECHLEAD"; turns="$MAX_TURNS_TECHLEAD"; else model="$MODEL_MANAGER"; turns="$MAX_TURNS_MANAGER"; fi
+  if [[ "$role" == techlead ]]; then model="$MODEL_TECHLEAD"; turns="$MAX_TURNS_TECHLEAD"
+  elif [[ "$role" == planner ]]; then model="${MODEL_PLANNER:-$MODEL_TECHLEAD}"; turns="${MAX_TURNS_PLANNER:-$MAX_TURNS_TECHLEAD}"
+  else model="$MODEL_MANAGER"; turns="$MAX_TURNS_MANAGER"; fi
   turns="${RC_TURNS:-$turns}"
   local key eng_var mod_var cm_var engine=claude oc_model=""
   key="$(role_key "$role" "$label")"
@@ -172,13 +176,13 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   if [[ -z "${RC_TOOLS+x}" && "${CLAUDE_TOOLS:-Bash,Read,Write,Edit}" != default ]]; then args+=(--tools "${CLAUDE_TOOLS:-Bash,Read,Write,Edit}"); fi
 
   log "▶ ${role}: ${label}${model:+ [$model]}$([[ "$engine" == opencode ]] && printf " [opencode %s]" "$oc_model")"
-  if [[ "$role" == techlead && -z "${RC_QUIET:-}" ]]; then
+  if [[ ( "$role" == techlead || "$role" == planner ) && -z "${RC_QUIET:-}" ]]; then
     case "$label" in
-      *"lên plan"*) say_user "Mình bắt đầu **lên plan** cho **${label%% *}** nha 📝" techlead ;;
-      *"sửa plan"*) say_user "Mình sửa plan **${label%% *}** theo góp ý của bạn nha ✏️" techlead ;;
-      *"tách task"*) say_user "Mình đọc code để **tách ${label%% *}** thành các việc nhỏ có thứ tự nha ✂️" techlead ;;
+      *"lên plan"*) say_user "Mình bắt đầu **lên plan** cho **${label%% *}** nha 📝" planner ;;
+      *"sửa plan"*) say_user "Mình sửa plan **${label%% *}** theo góp ý của bạn nha ✏️" planner ;;
+      *"tách task"*) say_user "Mình đọc code để **tách ${label%% *}** thành các việc nhỏ có thứ tự nha ✂️" planner ;;
       *verify*)     : ;;   # không báo "bắt đầu verify": tin "Code xong hết rồi nè" của Dev đã là tín hiệu bàn giao, kết quả đến trong MỘT báo cáo cuối task
-      *)            say_user "Mình bắt đầu: ${label} 🛠" techlead ;;
+      *)            say_user "Mình bắt đầu: ${label} 🛠" "$role" ;;
     esac
   fi
   local t0 stream st
@@ -186,12 +190,12 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
   : > "$stream"; rm -f "$st"   # the call's event stream lands here, so tools.log can follow it live
   printf '\n━━ %s ━━ %s\n' "$t0" "$label" >> "$LOGDIR/$role.log"
   local tl_kind=""
-  if [[ "$role" == techlead && -n "${CUR_SLUG:-}" ]]; then
+  if [[ ( "$role" == techlead || "$role" == planner ) && -n "${CUR_SLUG:-}" ]]; then
     case "$label" in *"lên plan"*|*"sửa plan"*) tl_kind=plan ;; *verify*) tl_kind=finish ;; esac
     [[ -n "$tl_kind" ]] && { mkdir -p "$AG/timeline"; printf '%s %s_start\n' "$(date +%s)" "$tl_kind" >> "$AG/timeline/$CUR_SLUG.log"; }
   fi
 
-  if [[ "$role" == techlead ]]; then
+  if [[ "$role" == techlead || "$role" == planner ]]; then
     # Background loop while Claude runs (the daemon loop is blocked): progress reports every ~6 s, and read-only commands
     # (/status, /usage) answered every 3 s, so the room never looks dead during a long call.
     ( n=0; while true; do
@@ -258,7 +262,7 @@ run_claude() { # vai(manager|techlead) prompt [nhãn]
     log "✔ ${role}: ${label}"
   else
     log "⚠ ${role}: ${label} thoát với mã $rc"
-    [[ "$role" == techlead && -z "${RC_QUIET:-}" ]] && say_user "Ối, lần chạy **$label** bị lỗi (mã $rc) 😢 Bạn xem \`.agents/logs/techlead.log\` giúp mình nha." techlead
+    [[ ( "$role" == techlead || "$role" == planner ) && -z "${RC_QUIET:-}" ]] && say_user "Ối, lần chạy **$label** bị lỗi (mã $rc) 😢 Bạn xem \`.agents/logs/$role.log\` giúp mình nha." "$role"
   fi
   return $rc
 }
@@ -268,7 +272,8 @@ manager_prompt() { # MODE extra
 }
 
 techlead_prompt() { # phase id slug [opencode-status plan-file]
-  local common="Bạn là Tech Lead (Claude Code) trong phòng tự động (AUTO_MODE=true). Làm theo CLAUDE.md, mục Autopilot/AUTO_MODE.
+  local who="Tech Lead"; [[ "$1" == plan || "$1" == revise ]] && who="Planner"
+  local common="Bạn là $who (Claude Code) trong phòng tự động (AUTO_MODE=true). Làm theo CLAUDE.md, mục Autopilot/AUTO_MODE.
 Nhánh nền là '$STAGING_BRANCH' (không phải $MAIN_BRANCH). Task: $2, slug: $3 (xem tiêu đề trên .agents/board.md).
 Không hỏi người dùng, không dừng chờ input. Tin nhắn cuối của bạn chỉ ghi vào log, không ai đọc: viết đúng MỘT dòng (ví dụ: Xong plan T05), đừng tóm tắt lại plan hay kết quả vì daemon tự đọc file task và git để báo cho người dùng. Gặp việc không làm được: đặt task thành [BLOCKED] trên board.md, ghi lý do vào Activity Log, rồi dừng.
 KHÔNG kill hay dừng tiến trình bạn không tự khởi động (kể cả dev server của người dùng). Nếu server đang chạy không phù hợp (thiếu biến môi trường như ADMIN_TOKEN), hãy dùng cổng khác cho server của bạn hoặc ghi rõ vào mục Verify; đừng kill server của người dùng.
@@ -284,7 +289,7 @@ LƯU Ý CHO NGƯỜI DUYỆT: khi có điều người duyệt cần biết thì
 # Trả về 0 nếu được phép thử tiếp; 1 nếu đã thử 2 lần mà trạng thái không đổi (và đã tắt AUTO_MODE)
 split_prompt() { # id
   cat <<EOF
-Bạn là Tech Lead trong phòng tự động. Người dùng vừa giao MỘT yêu cầu dài nhiều ý (task $1). Việc của bạn: TÁCH nó thành các task nhỏ làm lần lượt.
+Bạn là Planner trong phòng tự động. Người dùng vừa giao MỘT yêu cầu dài nhiều ý (task $1). Việc của bạn: TÁCH nó thành các task nhỏ làm lần lượt.
 CHỈ ĐỌC repo (Read, Grep, Glob, hoặc Bash cho lệnh đọc như ls, git log). KHÔNG sửa file, KHÔNG tạo nhánh, KHÔNG chạy start-task, KHÔNG đổi .agents/board.md.
 
 Yêu cầu gốc của người dùng:
@@ -328,7 +333,7 @@ guard() { # key
 
 plan_tech_prompt() { # câu hỏi
   cat <<EOF
-Bạn là Tech Lead (Claude Code) ở CHẾ ĐỘ PLAN: chỉ đọc và phân tích, tuyệt đối KHÔNG sửa gì. Bạn chỉ có công cụ Read, Grep, Glob nên không thể ghi file hay chạy lệnh, và đừng cố làm vậy.
+Bạn là Planner (Claude Code) ở CHẾ ĐỘ PLAN: chỉ đọc và phân tích, tuyệt đối KHÔNG sửa gì. Bạn chỉ có công cụ Read, Grep, Glob nên không thể ghi file hay chạy lệnh, và đừng cố làm vậy.
 Manager chuyển cho bạn câu hỏi của người dùng (Product Owner):
 ---
 $1
@@ -391,10 +396,10 @@ plan_run() { # file câu hỏi (chạy trong subshell nền)
   trap 'rm -f "$AG/plan.pid"' EXIT
 
   say_user "Mình nhận câu hỏi rồi nè 📝 Mình nhờ Tech Lead xem code giúp, xong mình tổng hợp gửi bạn nha.\n\nChế độ \`/plan\` chỉ đọc và phân tích, sẽ không sửa gì hay tạo task nào hết." manager
-  say_user "Mình bắt đầu đọc repo để trả lời đây 🔍 (chỉ đọc, không sửa gì)" techlead
+  say_user "Mình bắt đầu đọc repo để trả lời đây 🔍 (chỉ đọc, không sửa gì)" planner
 
-  if ! RC_QUIET=1 RC_TOOLS="Read,Grep,Glob" RC_TURNS="${MAX_TURNS_PLAN:-40}" run_claude techlead "$(plan_tech_prompt "$q")" "plan: tìm hiểu"; then
-    say_user "Ối, Tech Lead tìm hiểu bị lỗi 😢 Bạn xem \`.agents/logs/techlead.log\` giúp mình, hoặc hỏi lại nha." manager
+  if ! RC_QUIET=1 RC_TOOLS="Read,Grep,Glob" RC_TURNS="${MAX_TURNS_PLAN:-40}" run_claude planner "$(plan_tech_prompt "$q")" "plan: tìm hiểu"; then
+    say_user "Ối, Planner tìm hiểu bị lỗi 😢 Bạn xem \`.agents/logs/planner.log\` giúp mình, hoặc hỏi lại nha." manager
     return 1
   fi
   findings="$LAST_TEXT"
@@ -408,7 +413,7 @@ plan_run() { # file câu hỏi (chạy trong subshell nền)
     printf '%s\n' "$LAST_TEXT" > "$base.answer.md"
   else
     # Manager lỗi: vẫn gửi phân tích của Tech Lead để bạn không mất công sức đã tốn
-    printf '%s\n\n_(Manager chưa tổng hợp được nên mình gửi nguyên phân tích của Tech Lead.)_\n' "$findings" > "$base.answer.md"
+    printf '%s\n\n_(Manager chưa tổng hợp được nên mình gửi nguyên phân tích của Planner.)_\n' "$findings" > "$base.answer.md"
   fi
   python3 "$OPS" say-file manager "$base.answer.md" >/dev/null 2>>"$LOGDIR/ops.log" || true
   log "✔ /plan: đã gửi câu trả lời ($(basename "$base").answer.md)"
@@ -468,7 +473,7 @@ tick_auto() {
     splitting)
       # Yêu cầu dài nhiều ý: Tech Lead đọc repo rồi tách thành các task có thứ tự phụ thuộc; code kiểm tra và ghi lên board (room-ops expand-epic)
       guard "$id:$state" || return 0
-      if CUR_SLUG="" run_claude techlead "$(split_prompt "$id")" "$id tách task"; then
+      if CUR_SLUG="" run_claude planner "$(split_prompt "$id")" "$id tách task"; then
         res="$(printf '%s' "$LAST_TEXT" | python3 "$OPS" expand-epic "$id" 2>>"$LOGDIR/ops.log")" || true
         log "⚙ $id tách task: ${res:0:160}"
         [[ "$res" == OK* ]] || python3 "$OPS" split-fail "$id" "$res" >/dev/null 2>>"$LOGDIR/ops.log"
@@ -488,7 +493,7 @@ tick_auto() {
         log "⛔ preflight: watcher không chạy — tắt AUTO_MODE"
         return 0
       fi
-      guard "$id:$state" && CUR_SLUG="$slug" run_claude techlead "$(techlead_prompt plan "$id" "$slug")" "$id lên plan" ;;
+      guard "$id:$state" && CUR_SLUG="$slug" run_claude planner "$(techlead_prompt plan "$id" "$slug")" "$id lên plan" ;;
     plan_ready)
       guard "$id:$state" || return 0
       report_progress "$slug"   # gửi thẻ plan; PLAN_APPROVAL=ask thì task chuyển sang awaiting_plan và chờ bạn bấm nút
@@ -516,7 +521,7 @@ tick_auto() {
     needs_info) return 1 ;;   # chờ bạn bổ sung thông tin (/revise Tn <thông tin>)
     awaiting_plan) return 1 ;;   # đang chờ bạn duyệt plan trên Telegram (nút Duyệt / Sửa plan / Hủy): không gọi Claude, không tốn gì
     revise)
-      guard "$id:$state" && CUR_SLUG="$slug" run_claude techlead "$(techlead_prompt revise "$id" "$slug")" "$id sửa plan theo góp ý" ;;
+      guard "$id:$state" && CUR_SLUG="$slug" run_claude planner "$(techlead_prompt revise "$id" "$slug")" "$id sửa plan theo góp ý" ;;
     in_progress)
       report_progress "$slug"   # OpenCode đang code: báo bước/commit/test vừa xong
       plan="$(python3 "$OPS" plan-path "$slug" 2>>"$LOGDIR/ops.log")"

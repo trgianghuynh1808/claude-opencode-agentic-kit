@@ -596,11 +596,11 @@ CONFIG_SCHEMA = [
 # The agent roles that can run on Claude Code or on OpenCode. Per role: <KEY>_ENGINE, <KEY>_MODEL (an OpenCode model, provider/model),
 # <KEY>_CLAUDE_MODEL (a Claude model, overrides MODEL_TECHLEAD / MODEL_MANAGER). The daemon reads them on every call (manager-loop.sh role_key).
 AGENT_ROLES = [
-    {"key": "PLAN", "agent": "Tech Lead", "title": "Lên plan", "claude_default": "MODEL_TECHLEAD", "readonly": False,
+    {"key": "PLAN", "agent": "Planner", "title": "Lên plan", "claude_default": "MODEL_PLANNER", "readonly": False,
      "desc": "Lên plan cho từng ticket, sửa plan theo góp ý của bạn, tách việc dài thành nhiều ticket"},
     {"key": "FINISH", "agent": "Tech Lead", "title": "Verify, review, merge", "claude_default": "MODEL_TECHLEAD", "readonly": False,
      "desc": "Kiểm tra việc Dev vừa làm (typecheck, test, mở trình duyệt), review diff, rồi squash merge vào staging"},
-    {"key": "ASK", "agent": "Tech Lead", "title": "Hỏi đáp /plan", "claude_default": "MODEL_TECHLEAD", "readonly": True,
+    {"key": "ASK", "agent": "Planner", "title": "Hỏi đáp /plan", "claude_default": "MODEL_PLANNER", "readonly": True,
      "desc": "Đọc code để trả lời câu hỏi /plan của bạn. Chỉ đọc: không sửa file, không chạy lệnh"},
     {"key": "MANAGER", "agent": "Manager", "title": "Các lượt AI của Manager", "claude_default": "MODEL_MANAGER", "readonly": True,
      "desc": "Tổng hợp câu trả lời /plan và vài việc nhỏ khác. Phần còn lại của Manager là code thường, không tốn AI"},
@@ -611,6 +611,7 @@ for _r in AGENT_ROLES:
     CONFIG_SCHEMA.append((f"{_r['key']}_CLAUDE_MODEL", f"{_r['title']}: model Claude", "Agents", "model", None, "", "haiku, sonnet, opus hoặc id đầy đủ; trống = theo model mặc định của Tech Lead/Manager"))
 CONFIG_SCHEMA += [
     ("MODEL_TECHLEAD", "Model Claude mặc định của Tech Lead", "Agents", "model", None, "", "Dùng cho các vai Tech Lead chưa chọn model Claude riêng; trống = mặc định của claude"),
+    ("MODEL_PLANNER", "Model Claude mặc định của Planner", "Agents", "model", None, "", "Dùng cho Planner (lên/sửa plan, tách task, /plan); trống = như Tech Lead"),
     ("MODEL_MANAGER", "Model Claude mặc định của Manager", "Agents", "model", None, "", "Dùng cho các lượt AI của Manager"),
     ("ENGINES_UNTIL", "Dùng OpenAI đến ngày", "Agents", "date", None, "", "YYYY-MM-DD. Sau ngày này mọi vai tự quay về Claude Code (gói OpenAI có hạn). Trống = không giới hạn"),
 ]
@@ -1110,6 +1111,11 @@ def main(argv):
         an = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(an)
         out = an.compute(sys.modules[__name__], a[0] if a else "7d")
+    elif c == "cost":
+        spec = importlib.util.spec_from_file_location("dash_cost", os.path.join(HERE, "cost.py"))
+        cm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cm)
+        out = cm.compute(sys.modules[__name__], a[0] if a else "7d")
     elif c == "plans":
         out = cmd_plans()
     elif c == "plan-item":
