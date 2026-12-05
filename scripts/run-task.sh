@@ -340,7 +340,8 @@ level_of() {
 # Quy tắc gửi kèm MỌI prompt của OpenCode (bước code và Verify)
 # Lần T05 (tea-party): OpenCode thấy dev server của người dùng thiếu ADMIN_TOKEN và tự kill nó, khiến server dev bật tắt liên tục.
 SAFETY_RULES="AN TOÀN VỚI TIẾN TRÌNH: KHÔNG kill, restart hay dừng bất kỳ tiến trình nào bạn không tự khởi động, nhất là dev server đang nghe cổng của người dùng (lsof và ps chỉ để xem, không để kill).
-Nếu cổng bị chiếm bởi server không phù hợp (thiếu biến môi trường như ADMIN_TOKEN, sai cấu hình), KHÔNG kill: ghi vào 'Đã thử mà không được' cổng, PID và lý do không phù hợp, không tick bước, commit file task rồi DỪNG để Tech Lead xử lý."
+Nếu cổng bị chiếm bởi server không phù hợp (thiếu biến môi trường như ADMIN_TOKEN, sai cấu hình), KHÔNG kill: ghi vào 'Đã thử mà không được' cổng, PID và lý do không phù hợp, không tick bước, commit file task rồi DỪNG để Tech Lead xử lý.
+LỆNH SHELL: chạy mọi lệnh từ thư mục gốc project bằng đường dẫn tương đối. KHÔNG 'cd' ra ngoài gốc project (vd 'cd ../../..' từ client/src sẽ ra ngoài project) và không đọc/ghi file ngoài project: OpenCode chạy không có người nên sẽ tự từ chối và bước thất bại. 'npm run typecheck' và 'npx playwright test ...' chạy ngay ở gốc, không cần cd. Nếu cần chạy trong thư mục con, dùng '(cd client && lệnh)' hoặc đường dẫn đầy đủ từ gốc."
 SELECTOR_RULES="SELECTOR CHO BƯỚC TEST: nếu bước này tạo hoặc đổi giao diện (id, class, data-*, nút, input, route mới), cuối bước hãy ghi vào 'Trạng thái hiện tại' MỘT dòng 'Selectors: ...' liệt kê các selector chính kèm file chứa chúng (ví dụ 'Selectors: #customFile, #analyzeBtn, .cd-candidate (server/portal/index.html)').
 Nếu bước này là bước viết test cho giao diện đã có: ĐỌC dòng 'Selectors:' trong 'Trạng thái hiện tại' TRƯỚC, chỉ grep code khi còn thiếu selector."
 
