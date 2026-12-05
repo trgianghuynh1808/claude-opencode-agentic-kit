@@ -164,6 +164,7 @@ git add -A && git commit -m "chore: add claude-opencode-agentic-kit"
 | [Telegram commands and approvals](docs/telegram-commands.md) | Every command, the plan approval card, auto approval, notes for the approver, the ship card, `/plan` mode |
 | [Dashboard](docs/dashboard.md) | `kit dashboard`: a local web page for tickets and progress, a terminal per agent, plans and Q&A, logs, Analyze charts, cost (Chi phí) per project and for all projects, Context (read-only folders per project), per-agent engine and model, settings and upgrade, Claude's memory files, creating a project. Includes a [video walkthrough](https://youtu.be/xI1Gs0PJAgo) |
 | [Operating a room](docs/operations.md) | Watching a room, `room.env`, Claude quota, troubleshooting |
+| [Room on another machine](docs/setup-room-new-machine.md) | Step by step: an existing company repo under the kit, API key via OpenCode, kit hidden from the repo, sibling-repo context |
 | [Developing the kit](docs/development.md) | Repository layout, tests, `sync-knowledge.sh` |
 
 Start here: [How it works](#how-it-works) → [Installation](#installation) → [First-time project setup](#first-time-project-setup), then pick the mode you want.
