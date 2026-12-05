@@ -89,3 +89,15 @@ tools/sync-knowledge.sh --dry-run                 # only report whether anything
 
 Which files are embedded and in what order is set by `EXCLUDE` and `ORDER` at the top of the script.
 The file is not rewritten when only the date would change.
+
+## Updating the kit and using it in your rooms
+
+> The loop after you change the kit in the kit-dev room, so every other room (and kit-dev itself) runs the new version.
+
+1. **Ship the task into `staging`.** The kit-dev task is merged into `staging` as one squash commit (`start-task` / `merge-task`, see [operations.md](operations.md)).
+2. **`/ship` merges `main` and pushes.** With `SHIP_PUSH="true"` (default) `main` is pushed to origin, then `SHIP_COMMAND` runs.
+3. **`SHIP_COMMAND` pulls into the kit folder.** kit-dev's `room.env` sets `SHIP_COMMAND="git -C <kit folder> pull --ff-only"`, so the kit folder (the one the `kit` command uses, `.agents/kit-dir`) gets the new `main`. The kit folder must be clean and on `main`, otherwise the pull does not run. A failure is only reported in the `/ship` reply and does not undo the ship.
+4. **`kit upgrade <room>` for the other rooms.** Run `kit upgrade <room>` (or `kit upgrade` for all rooms, or the Upgrade button on the dashboard). A room is only upgraded when it is idle (AUTO_MODE off, no task `in_progress`) and its git tree is clean; otherwise it is skipped with the reason. See [multi-room.md](multi-room.md), "The `kit` command".
+5. **Restart kit-dev and the bridge.** `kit upgrade` never touches kit-dev. When the room is idle, run `scripts/agent-room.sh stop` and then `scripts/agent-room.sh start` from the kit-dev folder, so the daemon loads the new `scripts/`. Changes in `bridge-bot/` only take effect after `bridge-bot/bridge.sh stop` and `start` (or after one successful `kit upgrade`).
+
+**Why kit-dev does not use `kit upgrade`:** kit-dev is a clone of the kit itself. Its `scripts/` are the source, so copying them over from the kit folder would overwrite unshipped work. The clone gets its code from `/ship` and `SHIP_COMMAND` instead. Rule details: [operations.md](operations.md), "`kit upgrade` never touches a clone of the kit itself".
