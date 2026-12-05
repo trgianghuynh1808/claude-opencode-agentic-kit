@@ -19,8 +19,12 @@ Run with the PROJECT ROOT as the working directory (the server does that):
   dash_data.py analyze <24h|7d|30d|all>     criteria computed from the logs (dashboard/analyze.py): lead time, throughput, tokens, plan engines, ...
   dash_data.py plans                       the /plan questions asked in Telegram (newest first)
   dash_data.py plan-item <id>              one /plan question with its answer and the findings of the Tech Lead
+  dash_data.py context                     the CONTEXT_DIRS entries (read-only repos for the agents), missing folders flagged
+  dash_data.py context-set                 JSON {items:[{path,description}]} on stdin: rewrite CONTEXT_DIRS in .agents/room.env (validated first)
+  dash_data.py context-check <path>        is this path a valid context folder
+  dash_data.py context-subrepos <path>     the direct sub-folders of <path> that are git repos
 
-Everything is read from files that already exist (no change to a running room); the only writes are config-set and config-sh-write.
+Everything is read from files that already exist (no change to a running room); the only writes are config-set, config-sh-write and context-set.
 """
 import collections
 import glob
@@ -696,6 +700,138 @@ def cmd_config_set(key, value):
     return {"ok": True, "key": key, "before": before, "value": value}
 
 
+# ---------- context (CONTEXT_DIRS) ----------
+CONTEXT_VAR_RE = r'^\s*(?:export\s+)?CONTEXT_DIRS=(?:"([^"]*)"|\'([^\']*)\'|(\S*))'
+
+
+def read_context_raw():
+    """[(path thô, mô tả thô)] theo thứ tự trong CONTEXT_DIRS của .agents/room.env."""
+    m = re.search(CONTEXT_VAR_RE, read(f"{AG}/room.env"), re.M)
+    v = next((g for g in (m.groups() if m else ()) if g is not None), "")
+    out = []
+    for raw in re.split(r"[\n;]+", v):
+        raw = raw.strip()
+        if not raw or raw.startswith("#"):
+            continue
+        p, _, d = raw.partition("|")
+        out.append((p.strip(), d.strip()))
+    return out
+
+
+def check_path(raw, project, allow_project=False, seen=None):
+    """Lỗi tiếng Việt (str) hoặc None. `seen` là tập realpath đã dùng (được thêm vào khi hợp lệ)."""
+    path = (raw or "").strip() if isinstance(raw, str) else ""
+    if not path:
+        return "đường dẫn trống"
+    if any(ch in path for ch in (";", "|", '"', "\n", "\r")):
+        return 'đường dẫn không được chứa ; | " hoặc xuống dòng'
+    if not (path.startswith("/") or path == "~" or path.startswith("~/")):
+        return "đường dẫn phải bắt đầu bằng / hoặc ~"
+    real = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isdir(real):
+        return "thư mục không tồn tại"
+    if not allow_project and real == os.path.realpath(project):
+        return "đây là chính thư mục project"
+    if seen is not None:
+        if real in seen:
+            return "đường dẫn bị trùng"
+        seen.add(real)
+    return None
+
+
+def validate_context_item(raw_path, desc, project, seen):
+    err = check_path(raw_path, project, False, seen)
+    if err:
+        return err
+    desc = (desc or "").strip() if isinstance(desc, str) else ""
+    if any(ch in desc for ch in ('"', ";", "|", "\n", "\r")):
+        return 'mô tả không được chứa " ; | hoặc xuống dòng'
+    return None
+
+
+def cmd_context():
+    project = os.path.realpath(os.getcwd())
+    listed = []
+    try:
+        r = subprocess.run(["python3", os.path.join(KIT, "scripts", "context-perm.py"), "list"],
+                           capture_output=True, text=True, timeout=30)
+        listed = json.loads(r.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        listed = []
+    by_path = {e.get("path"): e for e in listed if isinstance(e, dict)}
+    items, used = [], set()
+    for path, desc in read_context_raw():
+        real = os.path.realpath(os.path.expanduser(path))
+        if real in used:
+            continue
+        if real in by_path:
+            used.add(real)
+            items.append(dict(by_path[real], missing=False))
+        elif not os.path.isdir(real):
+            used.add(real)
+            items.append({"path": path, "name": os.path.basename(path.rstrip("/")) or path, "description": desc,
+                          "git": False, "branch": "", "dirty": 0, "last": "", "docs": [], "graph": False,
+                          "missing": True})
+        # còn lại: tồn tại nhưng `list` bỏ (chính project) -> bỏ qua
+    return {"items": items}
+
+
+def cmd_context_set(payload):
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return {"ok": False, "error": "thiếu danh sách items"}
+    project, seen, parts = os.getcwd(), set(), []
+    for i, it in enumerate(items, 1):
+        if not isinstance(it, dict):
+            return {"ok": False, "error": f"Mục {i}: dữ liệu không hợp lệ"}
+        path, desc = it.get("path"), it.get("description", "")
+        err = validate_context_item(path, desc, project, seen)
+        if err:
+            return {"ok": False, "error": f"Mục {i}: {err}"}
+        path, desc = path.strip(), (desc or "").strip()
+        parts.append(path if not desc else f"{path}|{desc}")
+    value = ";".join(parts)
+    envf = ro.ENVF
+    text = read(envf)
+    new, n = re.subn(r'^CONTEXT_DIRS="[^"]*"', lambda _m: f'CONTEXT_DIRS="{value}"', text, count=1, flags=re.M)
+    if n:
+        with open(envf, "w", encoding="utf8") as f:
+            f.write(new)
+    else:
+        ro.set_env("CONTEXT_DIRS", value)
+    lines = ro.read_board()
+    ro.log_line(lines, f"dashboard: CONTEXT_DIRS cập nhật ({len(parts)} thư mục).")
+    ro.write_board(lines)
+    return {"ok": True, "count": len(parts)}
+
+
+def cmd_context_check(path):
+    path = (path or "").strip()
+    err = check_path(path, os.getcwd(), False)
+    return {"ok": err is None, "path": path, "error": err or ""}
+
+
+def cmd_context_subrepos(path):
+    path = (path or "").strip()
+    err = check_path(path, os.getcwd(), True)
+    if err:
+        return {"ok": False, "error": err, "dirs": []}
+    me = os.path.realpath(os.getcwd())
+    base = os.path.realpath(os.path.expanduser(path))
+    dirs = []
+    try:
+        entries = sorted(os.scandir(base), key=lambda e: e.name)
+    except OSError as e:
+        return {"ok": False, "error": f"không đọc được thư mục: {e.strerror or e}", "dirs": []}
+    for e in entries:
+        if e.name.startswith(".") or not e.is_dir():
+            continue
+        if not os.path.exists(os.path.join(e.path, ".git")) or os.path.realpath(e.path) == me:
+            continue
+        dirs.append({"path": os.path.join(path, e.name), "name": e.name})
+    return {"ok": True, "dirs": dirs}
+
+
 def cmd_config_sh():
     return {"text": read(f"{AG}/config.sh"), "exists": os.path.exists(f"{AG}/config.sh")}
 
@@ -1184,6 +1320,14 @@ def main(argv):
         cm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cm)
         out = cm.compute(sys.modules[__name__], a[0] if a else "7d", a[1] if len(a) > 1 else "all")
+    elif c == "context":
+        out = cmd_context()
+    elif c == "context-set":
+        out = cmd_context_set(json.loads(sys.stdin.read() or "{}"))
+    elif c == "context-check":
+        out = cmd_context_check(a[0] if a else "")
+    elif c == "context-subrepos":
+        out = cmd_context_subrepos(a[0] if a else "")
     elif c == "plans":
         out = cmd_plans()
     elif c == "plan-item":
