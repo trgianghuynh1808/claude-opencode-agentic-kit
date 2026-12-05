@@ -1362,6 +1362,33 @@ def adopt_plan_files(lines, stg):
     return mine
 
 
+def run_ship_command(command):
+    """SHIP_COMMAND (room.env): what 'shipped' means beyond merge + push for THIS project, e.g. pulling the merged commit into another
+    checkout. Runs once after a successful /ship, from the project root, without a shell (shlex), with a timeout. A failure is reported but
+    never undoes the ship. Only editable in room.env, not from Telegram."""
+    import shlex
+    try:
+        argv = [os.path.expanduser(a) for a in shlex.split(command)]
+    except ValueError as ex:
+        return f"⚠️ SHIP_COMMAND không đọc được ({ex}), mình bỏ qua."
+    if not argv:
+        return ""
+    try:
+        timeout = int(read_env().get("SHIP_COMMAND_TIMEOUT", "300"))
+    except ValueError:
+        timeout = 300
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return f"⚠️ SHIP_COMMAND quá {timeout}s nên mình dừng nó (ship vẫn xong)."
+    except OSError as ex:
+        return f"⚠️ SHIP_COMMAND không chạy được: {ex}"
+    tail = (p.stdout + p.stderr).strip()[-300:]
+    if p.returncode == 0:
+        return f"✅ Đã chạy lệnh sau ship: `{command[:120]}`" + (f"\n{tail}" if tail else "")
+    return f"⚠️ Lệnh sau ship lỗi (mã {p.returncode}): `{command[:120]}`\n{tail}"
+
+
 def cmd_ship():
     lines = read_board()
     phase = get_phase(lines)
@@ -1398,9 +1425,15 @@ def cmd_ship():
             return f"Merge bị lỗi nên mình đã huỷ luôn, chưa đổi gì hết nha 🙏\n{out[:400]}"
         sha = git("rev-parse", "--short", "HEAD")[1]
         msg = f"Ship xong rồi nè! 🚀 Mình đã merge `{stg}` vào `{main}` (`{sha}`)."
-        if has_remote:
+        pushed_ok = True
+        if has_remote and e.get("SHIP_PUSH", "true").lower() != "false":
             rc, out = git("push", "origin", main)
+            pushed_ok = rc == 0
             msg += " Đã push lên remote luôn." if rc == 0 else f"\n⚠️ Merge xong rồi nhưng push bị lỗi: {out[:300]}"
+        elif has_remote:
+            msg += f" SHIP_PUSH=false nên chưa push `{main}` lên remote."
+        if pushed_ok and e.get("SHIP_COMMAND", "").strip():
+            msg += "\n" + run_ship_command(e["SHIP_COMMAND"])
         timing = timeline_block(shipping)   # before cleanup removes the timeline files
         lines = read_board()
         for t in tasks(lines):
