@@ -29,3 +29,4 @@ playwright-report/
 .agents/logs/
 .agents/manager.lock
 .agents/manager.sig
+.agents/profiles.bak/
