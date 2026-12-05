@@ -48,9 +48,16 @@ def entries():
     return out
 
 
+# Mặc định OpenCode HỎI khi đọc *.env và *.env.*; chạy không người thì lời hỏi bị tự từ chối và lượt trả lời kết thúc RỖNG
+# (vd Planner mở .env.intake.example). Chuyển thành: bí mật bị từ chối thẳng (model nhận lỗi và làm tiếp), file mẫu và room.env được đọc.
+# Quy tắc nằm sau thắng quy tắc nằm trước.
+READ_RULES = {"*.env": "deny", "*.env.*": "deny", "*.env.example": "allow", "*.example": "allow", "*.sample": "allow",
+              "*.template": "allow", "*room.env": "allow"}
+
+
 def perm(mode):
     ents = entries()
-    read = {"*room.env": "allow"}
+    read = dict(READ_RULES)
     ext = {}
     if mode == "dev":
         ext.update(TMP_ALLOW)
@@ -71,11 +78,14 @@ def perm(mode):
 
 def merge(base_json, mode):
     base = json.loads(base_json)
-    if not entries():
-        return base
     ctx = perm(mode)
+    if not entries():   # không có CONTEXT_DIRS: chỉ áp quy tắc đọc .env
+        base["read"] = {**ctx["read"], **(base.get("read") or {})}
+        return base
     for k, v in ctx.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
+        if k == "read":
+            base[k] = {**v, **(base.get(k) or {})}   # thứ tự của v (deny trước, allow sau); khóa riêng của BASE thêm vào cuối
+        elif isinstance(v, dict) and isinstance(base.get(k), dict):
             base[k] = {**base[k], **v}
         elif isinstance(v, dict) or k not in base:
             base[k] = v

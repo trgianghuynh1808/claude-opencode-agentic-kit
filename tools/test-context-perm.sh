@@ -16,7 +16,8 @@ j() { python3 -I -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.arg
 echo 'AUTO_MODE="true"' > .agents/room.env
 check "không có CONTEXT_DIRS: dev giữ quyền cũ (room.env, tmp), không có edit"  '[[ "$(q perm dev | j "\",\".join(sorted(d))")" == "external_directory,read" ]]'
 check "không có CONTEXT_DIRS: gen không tạo context.md, rules rỗng"            'q gen; [[ ! -e .agents/context.md && -z "$(q rules)" ]]'
-check "không có CONTEXT_DIRS: merge trả nguyên BASE"                           '[[ "$(BASE="{\"a\":1}" q merge dev)" == "{\"a\": 1}" ]]'
+check "không có CONTEXT_DIRS: merge giữ khóa BASE và chỉ thêm quy tắc đọc .env" '[[ "$(BASE="{\"a\":1,\"read\":{\"*room.env\":\"allow\"}}" q merge dev | j "str(d[\"a\"])+d[\"read\"][\"*.env\"]+d[\"read\"][\"*.env.example\"]+list(d[\"read\"])[-1]")" == "1denyallow*room.env" ]]'
+check "đọc .env: bí mật bị deny (không phải ask), file mẫu allow, room.env là quy tắc cuối" '[[ "$(q perm ro | j "d[\"read\"][\"*.env.*\"]+d[\"read\"][\"*.example\"]+list(d[\"read\"]).__getitem__(-1)")" == "denyallow*room.env" ]]'
 
 printf 'CONTEXT_DIRS="%s|Mô tả tay\n%s\n%s\n"\n' "$T/ws/svc-a" "$T/ws/svc-b" "$T/ws/khong-co" >> .agents/room.env
 check "dev: cho đọc cả hai thư mục, bỏ thư mục không tồn tại"                  '[[ "$(q perm dev | j "len([k for k in d[\"external_directory\"] if \"/ws/\" in k])")" == "2" ]]'
