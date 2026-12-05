@@ -2360,6 +2360,14 @@ def usage_rows():
     return rows
 
 
+PLAN_LABELS = ("plan: tổng hợp", "plan: tìm hiểu", "lên plan", "sửa plan", "tách task")
+
+
+def usage_group(r):
+    """Role used to group usage rows: all plan work counts as planner, the rest keeps its logged role."""
+    return "planner" if any(k in str(r.get("label", "")) for k in PLAN_LABELS) else r.get("role")
+
+
 def fmt_k(n):
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 
@@ -2417,7 +2425,7 @@ def cmd_usage(days=1):
         out.append(f"🧠 **Claude** · {label}")
         out.append(line("tổng", rows))
         for role in ("manager", "planner", "techlead"):
-            rs = [r for r in rows if r.get("role") == role]
+            rs = [r for r in rows if usage_group(r) == role]
             if rs:
                 out.append(line(role, rs))
         out += ["", "**5 lần gọi gần nhất**"]
