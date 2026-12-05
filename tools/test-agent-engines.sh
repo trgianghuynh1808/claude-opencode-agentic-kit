@@ -67,6 +67,11 @@ reset; ASK_ENGINE=opencode; ASK_MODEL=openai/gpt-ask; RC_TOOLS="Read,Grep,Glob"
 run_claude techlead "câu hỏi" "plan: tìm hiểu" >/dev/null 2>&1
 check "ASK: hỏi đáp /plan chạy opencode"                                           '[[ "$(n_calls opencode)" == 1 && "$(n_calls claude)" == 0 ]]'
 check "ASK vẫn CHỈ ĐỌC: quyền edit và bash bị tắt, không có prompt luật lên plan"    'grep -q "perm={\"edit\":\"deny\",\"bash\":\"deny\",\"read\":{\"\*room.env\":\"allow\"}}" "$KT/calls" && ! grep -q "luật lên plan" "$KT/calls"'
+echo "$T" > "$AG/kit-dir"   # .agents/kit-dir exists: the read-only roles may also read the kit folder, nothing else outside the project
+reset; ASK_ENGINE=opencode; ASK_MODEL=openai/gpt-ask; RC_TOOLS="Read,Grep,Glob"
+run_claude techlead "câu hỏi" "plan: tìm hiểu" >/dev/null 2>&1
+check "ASK có kit-dir: đọc được thư mục kit, vẫn không sửa/chạy lệnh"               'grep -q "\"edit\": \"deny\", \"bash\": \"deny\"" "$KT/calls" && grep -q "external_directory.*$T/\*" "$KT/calls"'
+rm -f "$AG/kit-dir"
 
 reset; MANAGER_ENGINE=opencode; MANAGER_MODEL=openai/gpt-mgr; RC_TOOLS=""
 run_claude manager "tổng hợp" "plan: tổng hợp" >/dev/null 2>&1

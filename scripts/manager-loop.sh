@@ -226,6 +226,12 @@ run_claude() { # vai(manager|techlead|planner) prompt [nhãn]
     # empty answer. The file holds no secrets (ports, models, topic id), so allow reading it explicitly.
     local ocperm='{"read":{"*room.env":"allow"}}'
     [[ -n "${RC_TOOLS+x}" ]] && ocperm='{"edit":"deny","bash":"deny","read":{"*room.env":"allow"}}'
+    # A read-only answer often has to look at the kit itself (.agents/kit-dir): reading outside the project is an ask that a headless run
+    # auto-rejects (and the turn ends empty). Allow only the kit folder, and only for the read-only roles.
+    if [[ -n "${RC_TOOLS+x}" ]]; then
+      local kd; kd="$(cat "$AG/kit-dir" 2>/dev/null)"
+      [[ -n "$kd" && -d "$kd" ]] && ocperm="$(KD="${kd%/}" python3 -c 'import json,os; print(json.dumps({"edit":"deny","bash":"deny","read":{"*room.env":"allow"},"external_directory":{os.environ["KD"]+"/*":"allow"}}))')"
+    fi
     envp=(env "OPENCODE_PERMISSION=$ocperm")
     local full="$2"; [[ -n "$pre" ]] && full="$pre"$'\n\n'"$2"
     with_timeout "$tmo" ${envp[@]+"${envp[@]}"} opencode run --model "$oc_model" --format json "$full" </dev/null >"$stream" 2>>"$LOGDIR/$role.err"; crc=$?
