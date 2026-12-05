@@ -102,7 +102,8 @@ with tempfile.TemporaryDirectory() as d:
         "━━ 2026-11-30 09:32:44 techlead · T60 verify, review, merge\n  1. Bash   OLD-STYLE (end time of a 20 minute call)\n"
         "━━ 2026-11-30 09:40:00 techlead · T61 verify, review, merge\n  1. Bash   NEW-STYLE (start time)\n")
     t60, t61 = dd.log_techlead("T60"), dd.log_techlead("T61")
-    check("an old block (end time, 20 min after the start) is still shown under its call", "OLD-STYLE" in t60 and "plan-a" in t60)
+    p60 = dd.log_planner("T60")
+    check("an old block (end time, 20 min after the start) is still shown under its call", "OLD-STYLE" in t60 and "plan-a" in p60 and "plan-a" not in t60)
     check("a new block (start time) is shown under its call", "NEW-STYLE" in t61)
     check("a block never shows under another ticket", "NEW-STYLE" not in t60 and "OLD-STYLE" not in t61)
 

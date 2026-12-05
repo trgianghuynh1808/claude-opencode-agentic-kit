@@ -611,7 +611,8 @@ async function createRoom(p: PendingRoom): Promise<void> {
       "**Bắt đầu thôi**", "- `/health` để kiểm tra các agent", "- `/task <việc cần làm>` để giao việc, mỗi dòng một việc", "",
       req.agents ? "Mình đã nhờ Claude soạn nháp `AGENTS.md`, bạn đọc lại trước khi giao task đầu tiên nhé 📖" : "Nhớ điền `AGENTS.md` để các agent biết cách chạy app và test nha 📖",
     ].join("\n"));
-    await writeRoomOutbox(room, "techlead", "Chào bạn, mình là **Tech Lead** 🛠\nMình sẽ lên plan, verify và review cho project này nha.");
+    await writeRoomOutbox(room, "planner", "Chào bạn, mình là **Planner** 📝\nMình lo lên plan, sửa plan và tách việc dài cho project này nha.");
+    await writeRoomOutbox(room, "techlead", "Chào bạn, mình là **Tech Lead** 🛠\nMình lo verify, review và merge nha.");
     await writeRoomOutbox(room, "dev", "Hello! Mình là **Senior Dev** ⌨️\nMình lo viết code và chạy test. Rất vui được làm việc cùng bạn! 💪");
     await new Promise((r) => setTimeout(r, Number(process.env.NEWROOM_HEALTH_DELAY_MS ?? "6000")));   // let the daemon come up before checking it
     await sendRich(bot.api, CHAT_ID, await health(room), { message_thread_id: threadId });

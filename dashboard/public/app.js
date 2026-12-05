@@ -238,7 +238,7 @@ async function ticketView(main, name, tid) {
       <div style="flex:1;min-width:0"><b class="clamp" title="bấm để xem hết">${esc(t.title)}</b>${t.epic ? `<div class="chips"><span class="chip">epic ${esc(t.epic)}</span>${t.after.length ? `<span class="chip ${t.held ? "warn" : ""}">${t.held ? "🔒 chờ " : "sau "}${esc(t.after.join(", "))}</span>` : ""}</div>` : ""}</div>${badge(t.state)}</div>
       <div class="stages">${d.pipeline.map((p) => `<div class="stage ${p.status}"><div class="n">${stIcon[p.status]} ${esc(p.label)}</div><div class="d">${esc([p.who, p.duration, p.detail].filter(Boolean).join(" · "))}</div></div>`).join("")}</div>
       <div class="prow"><div class="progress ${pClass(t)}"><i style="width:${t.percent}%"></i></div><span class="pct">${t.percent}%</span></div>
-      <div class="chips"><span class="chip">${t.steps_done}/${t.steps_total} bước</span>${d.usage.calls ? `<span class="chip">${d.usage.calls} lượt Tech Lead · ${d.usage.input.toLocaleString()} in / ${d.usage.output.toLocaleString()} out</span>` : ""}${t.duration ? `<span class="chip">⏱ ${esc(t.duration)}</span>` : ""}${d.commits.length ? `<span class="chip">${d.commits.length} commit</span>` : ""}</div>
+      <div class="chips"><span class="chip">${t.steps_done}/${t.steps_total} bước</span>${d.usage.calls ? `<span class="chip">${d.usage.calls} lượt AI (Planner + Tech Lead) · ${d.usage.input.toLocaleString()} in / ${d.usage.output.toLocaleString()} out</span>` : ""}${t.duration ? `<span class="chip">⏱ ${esc(t.duration)}</span>` : ""}${d.commits.length ? `<span class="chip">${d.commits.length} commit</span>` : ""}</div>
       ${(() => { const g = d.github || {}; if (!g.repo && !g.hint) return ""; return `<div class="chips ghrow">${g.repo ? `<a class="chip gh" href="${esc(g.repo)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>` : ""}${g.commit ? ghChip(g.commit, true) : ""}${(g.links || []).map((l) => `<a class="chip gh" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} ↗</a>`).join("")}${g.hint ? `<span class="chip warn" style="white-space:normal">${esc(g.hint)}</span>` : ""}</div>`; })()}</div>`;
   };
   const drawLeft = () => {
@@ -278,7 +278,7 @@ async function ticketView(main, name, tid) {
 async function plansView(main, name, id) {
   const base = `/api/p/${encodeURIComponent(name)}`; let plans = [], sel = id || null, lastSig = "";
   main.innerHTML = `<div class="page" style="max-width:none"><div class="page-head"><h1>Plan &amp; hỏi đáp</h1><span class="badge">${esc(name)}</span></div>
-    <div class="notice" style="margin-bottom:14px">Các câu <code>/plan</code> bạn hỏi trong Telegram: Tech Lead đọc code, Manager tổng hợp. Chỉ đọc, không tạo task. Plan của từng ticket nằm ở tab <b>Plan</b> trong chi tiết ticket.</div>
+    <div class="notice" style="margin-bottom:14px">Các câu <code>/plan</code> bạn hỏi trong Telegram: Planner đọc code, Manager tổng hợp. Chỉ đọc, không tạo task. Plan của từng ticket nằm ở tab <b>Plan</b> trong chi tiết ticket.</div>
     <div class="mem"><div class="mem-list" id="pl"></div><div class="doc" id="pdoc"><p class="dim">Chọn một câu hỏi ở bên trái.</p></div></div></div>`;
   const drawList = () => {
     $("#pl").innerHTML = plans.map((p) => `<div class="mfile ${p.id === sel ? "sel" : ""}" data-p="${p.id}"><b>${esc(p.question.replace(/\s+/g, " ").slice(0, 110))}</b>
@@ -289,7 +289,7 @@ async function plansView(main, name, id) {
     if (!sel) return; const it = await api(`${base}/plans/${sel}`);
     $("#pdoc").innerHTML = `<h2>Câu hỏi</h2><blockquote>${esc(it.question).replace(/\n/g, "<br>")}</blockquote><div class="dim" style="margin:-6px 0 14px">${esc(it.when)}</div>
       <h2>Trả lời</h2>${it.answer ? md(it.answer) : `<p class="dim">Chưa có câu trả lời (đang xử lý hoặc bị lỗi, xem log <code>plan</code>).</p>`}
-      ${it.findings ? `<details style="margin-top:18px"><summary>Phần Tech Lead đã đọc và phát hiện (trước khi Manager tổng hợp)</summary>${md(it.findings)}</details>` : ""}`;
+      ${it.findings ? `<details style="margin-top:18px"><summary>Phần Planner đã đọc và phát hiện (trước khi Manager tổng hợp)</summary>${md(it.findings)}</details>` : ""}`;
   };
   const refresh = async () => { const r = await api(`${base}/plans`); const sig = JSON.stringify(r); if (sig === lastSig) return; lastSig = sig; plans = r.plans; if (!sel && plans[0]) { sel = plans[0].id; await loadItem(); } drawList(); };
   try { await refresh(); if (sel) await loadItem(); } catch (e) { main.innerHTML = `<div class="page"><div class="notice bad">${esc(e.message)}</div></div>`; return; }

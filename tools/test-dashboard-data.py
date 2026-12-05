@@ -94,6 +94,12 @@ def main():
         w(".agents/plan/20261130-100348.findings.md", "đã đọc 3 file\n")
         w(".agents/plan/20261129-090000.question.md", "câu hỏi cũ\n")
         w(".agents/logs/ops.log", "ok 1\nlỗi: git push failed\nok 2\n")
+        with open(".agents/logs/manager.log", "a", encoding="utf8") as fh:
+            fh.write("[2026-11-30 09:10:00] ▶ planner: T04 sửa plan theo góp ý [sonnet]\n[2026-11-30 09:12:00] ✔ planner: T04 sửa plan theo góp ý\n")
+        with open(".agents/logs/planner.log", "w", encoding="utf8") as fh:
+            fh.write("\n━━ 2026-11-30 09:10:00 ━━ T04 sửa plan theo góp ý\nĐã sửa plan T04.\n")
+        with open(".agents/logs/usage.log", "a", encoding="utf8") as fh:
+            fh.write(json.dumps({"ts": "2026-11-30 09:12:00", "role": "planner", "label": "T04 sửa plan theo góp ý", "model": "sonnet", "turns": 4, "cost_usd": 0.2, "input": 50, "output": 5}) + "\n")
 
         print("board:")
         b = dd("board")
@@ -113,15 +119,23 @@ def main():
         pl = {p["key"]: p for p in k["pipeline"]}
         check("pipeline: plan done (2m), code active", pl["plan"]["status"] == "done" and pl["plan"]["duration"] == "2m00s" and pl["code"]["status"] == "active")
         ag = {a["key"]: a for a in k["agents"]}
-        check("agents: dev is working, tech lead shows who really planned", ag["dev"]["status"] == "working" and "opencode openai/x (plan)" in ag["techlead"]["detail"])
+        check("agents: dev is working, the Planner (not the Tech Lead) shows who planned, from a legacy techlead-role row", ag["dev"]["status"] == "working" and "opencode openai/x" in ag["planner"]["detail"] and ag["planner"]["calls"] == 1 and ag["techlead"]["calls"] == 0)
         check("usage summed for the ticket", k["usage"]["calls"] == 1 and k["usage"]["input"] == 100)
         check("hand-offs include the daemon events and the board log line", any("kiểm tra plan" in h["text"] for h in k["handoffs"]) and any(h.get("board") for h in k["handoffs"]))
         check("unknown ticket is an error", "error" in dd("task", "T99"))
         check("the whole plan file and the epic file come with the ticket", "## Mục tiêu" in k["plan_md"] and dd("task", "T02")["epic_md"].startswith("# Epic T01"))
 
+        k2 = dd("task", "T04")
+        ev = [h["text"] for h in k2["handoffs"]]
+        check("new-format planner events are parsed (hand-offs name the Planner)", any(x.startswith("Planner bắt đầu: sửa plan") for x in ev))
+        check("planner log of the new format is shown, Tech Lead log empty for T04", "Đã sửa plan T04." in dd("log", "planner", "T04")["text"])
+        check("planner has its call and the Tech Lead none", {a["key"]: a for a in k2["agents"]}["planner"]["calls"] == 1 and {a["key"]: a for a in k2["agents"]}["techlead"]["calls"] == 0)
+
         print("terminal của từng agent:")
         tl = dd("log", "techlead", "T01")["text"]
-        check("tech lead: its own call with the tool lines, not T02's", "T01 lên plan (opencode)" in tl and "Read   /p/CLAUDE.md" in tl and "Xong plan T01." in tl and "T02" not in tl)
+        pn = dd("log", "planner", "T01")["text"]
+        check("planner: the plan call (legacy techlead.log) with its tool lines, not T02's", "T01 lên plan (opencode)" in pn and "Read   /p/CLAUDE.md" in pn and "Xong plan T01." in pn and "T02" not in pn)
+        check("tech lead: a plan call no longer shows up under the Tech Lead", "chưa có log" in tl)
         dv = dd("log", "dev", "T01")["text"]
         check("dev: only the OpenCode run inside T01's code window", "làm bước 1" in dv and "của task khác" not in dv)
         mg = dd("log", "manager", "T01")["text"]

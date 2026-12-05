@@ -4,7 +4,7 @@
 Run with the PROJECT ROOT as the working directory (the server does that):
   dash_data.py board                       tickets with stage, percent, steps and dependencies
   dash_data.py task <id>                   one ticket: steps, tests, verify, pipeline, agents, hand-offs, commits, usage
-  dash_data.py log <agent> <id> [etag]     the terminal text of one agent for one ticket (manager|techlead|dev|activity)
+  dash_data.py log <agent> <id> [etag]     the terminal text of one agent for one ticket (manager|planner|techlead|dev|activity)
   dash_data.py config                      every editable setting with its current value
   dash_data.py config-set <key> <value>    change one setting (validated)
   dash_data.py config-sh                   .agents/config.sh as text
@@ -94,7 +94,7 @@ def strip_ansi(s):
 
 
 # ---------- events of a ticket, from manager.log (full timestamps, never cleaned after /ship) ----------
-EV_RE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] ([▶✔⚠⛔⚙]) (?:(techlead|manager): )?(T\d+)\b ?(.*)$")
+EV_RE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] ([▶✔⚠⛔⚙]) (?:(techlead|planner|manager): )?(T\d+)\b ?(.*)$")
 
 
 def kind_of(label):
@@ -119,8 +119,8 @@ def parse_event(line):
     model = re.search(r"\[([a-z0-9.-]+)\]", rest)
     label = re.sub(r"\s*\[.*$", "", rest).strip()
     return {"tid": m.group(4), "ts": epoch(m.group(1)), "when": m.group(1), "mark": m.group(2), "who": m.group(3) or "daemon",
-            "label": label, "kind": kind_of(label), "engine": ("opencode" if eng else ("claude" if m.group(3) == "techlead" else "")),
-            "model": (eng.group(1) if eng else (model.group(1) if model and m.group(3) == "techlead" else ""))}
+            "label": label, "kind": kind_of(label), "engine": ("opencode" if eng else ("claude" if m.group(3) in ("techlead", "planner") else "")),
+            "model": (eng.group(1) if eng else (model.group(1) if model and m.group(3) in ("techlead", "planner") else ""))}
 
 
 def ticket_events(tid):
@@ -380,14 +380,18 @@ def cmd_task(tid):
     env = ro.read_env()
     usage = usage_rows(tid)
     cost = sum(float(r.get("cost_usd") or 0) for r in usage)
-    tl_rows = [r for r in usage if r.get("role") == "techlead"]
+    ai_rows = [r for r in usage if r.get("role") in ("techlead", "planner")]   # older logs filed plan calls under techlead: split by what the call did
+    pl_rows = [r for r in ai_rows if kind_of(str(r.get("label", "")).split(" ", 1)[-1]) in ("plan", "split")]
+    tl_rows = [r for r in ai_rows if r not in pl_rows]
     last_tl = tl_rows[-1] if tl_rows else {}
-    combos = []   # who really did each kind of call: the plan may run on OpenCode (GPT) while verify runs on Claude
-    for r in tl_rows:
-        k = kind_of(str(r.get("label", "")).split(" ", 1)[-1])
-        txt = f"{r.get('engine') or 'claude'} {r.get('model') or ''}".strip() + f" ({'plan' if k in ('plan', 'split') else k})"
-        if txt not in combos:
-            combos.append(txt)
+    last_pl = pl_rows[-1] if pl_rows else {}
+    def combo(rows):
+        out = []
+        for r in rows:
+            txt = f"{r.get('engine') or 'claude'} {r.get('model') or ''}".strip()
+            if txt not in out:
+                out.append(txt)
+        return out
     # Dev model(s) from the OpenCode runs inside the code windows
     models = []
     n_runs = 0
@@ -416,7 +420,7 @@ def cmd_task(tid):
         return "todo"
 
     pipeline = [
-        {"key": "plan", "label": "Plan", "status": pstate("plan"), "duration": sdur(plan_w), "who": "Tech Lead"},
+        {"key": "plan", "label": "Plan", "status": pstate("plan"), "duration": sdur(plan_w), "who": "Planner"},
         {"key": "code", "label": "Code", "status": pstate("code"), "duration": sdur(code_w), "who": "Dev (OpenCode)",
          "detail": f"{v['steps_done']}/{v['steps_total']} bước"},
         {"key": "verify", "label": "Verify & review", "status": pstate("verify"), "duration": sdur(verify_w), "who": "Tech Lead",
@@ -424,16 +428,22 @@ def cmd_task(tid):
         {"key": "merge", "label": "Merge", "status": "done" if stage in ("merged", "shipped") else "todo", "duration": "", "who": "Tech Lead",
          "detail": "đã ship" if stage == "shipped" else ("đã vào staging" if stage == "merged" else "")},
     ]
-    working = {"plan": "techlead", "split": "techlead", "verify": "techlead", "code": "dev"}.get(stage, "")
+    working = {"plan": "planner", "split": "planner", "verify": "techlead", "code": "dev"}.get(stage, "")
     if v["waiting_user"] or v["state"] in ("done", "shipped", "cancelled"):
         working = ""
     watcher_alive = os.path.exists(f"{AG}/watcher.pid")
     agents = [
         {"key": "manager", "name": "Manager", "role": "Điều phối: nhận việc, xếp hàng, báo Telegram (code, không AI)",
          "engine": "daemon", "model": "", "status": "watching" if env.get("AUTO_MODE") == "true" else "paused"},
-        {"key": "techlead", "name": "Tech Lead", "role": "Lên plan, verify, review, merge",
-         "engine": last_tl.get("engine", "claude" if tl_rows else (env.get("PLAN_ENGINE", "claude"))),
-         "model": last_tl.get("model") or env.get("MODEL_TECHLEAD", ""), "detail": " · ".join(combos),
+        {"key": "planner", "name": "Planner", "role": "Lên plan, sửa plan, tách việc dài",
+         "engine": last_pl.get("engine", env.get("PLAN_ENGINE", "claude")),
+         "model": last_pl.get("model") or (env.get("PLAN_MODEL", "") if env.get("PLAN_ENGINE") == "opencode" else (env.get("MODEL_PLANNER") or env.get("MODEL_TECHLEAD", ""))),
+         "detail": " · ".join(combo(pl_rows)),
+         "status": "working" if working == "planner" else ("idle" if pl_rows else "waiting"),
+         "calls": len(pl_rows), "turns": sum(int(r.get("turns") or 0) for r in pl_rows)},
+        {"key": "techlead", "name": "Tech Lead", "role": "Verify, review, merge",
+         "engine": last_tl.get("engine", "claude"),
+         "model": last_tl.get("model") or env.get("MODEL_TECHLEAD", ""), "detail": " · ".join(combo(tl_rows)),
          "status": "working" if working == "techlead" else ("idle" if tl_rows else "waiting"),
          "calls": len(tl_rows), "turns": sum(int(r.get("turns") or 0) for r in tl_rows)},
         {"key": "dev", "name": "Dev", "role": "Viết code từng bước, chạy test, commit",
@@ -446,7 +456,7 @@ def cmd_task(tid):
         if e["kind"] == "check":
             handoffs.append({"when": e["when"], "text": e["label"]})
         elif e["mark"] == "▶":
-            handoffs.append({"when": e["when"], "text": f"{'Tech Lead' if e['who'] == 'techlead' else e['who']} bắt đầu: {e['label']}"
+            handoffs.append({"when": e["when"], "text": f"{ {'techlead': 'Tech Lead', 'planner': 'Planner'}.get(e['who'], e['who']) } bắt đầu: {e['label']}"
                              + (f" ({e['engine']} {e['model']})" if e["model"] else "")})
         elif e["mark"] == "✔":
             handoffs.append({"when": e["when"], "text": f"xong: {e['label']}"})
@@ -502,14 +512,19 @@ def blocks(text, rx):
     return out
 
 
-def log_techlead(tid):
-    tl = blocks(read(f"{AG}/logs/techlead.log"), HDR_TL)
-    tools = [b for b in blocks(read(f"{AG}/logs/tools.log"), HDR_TOOLS) if b["m"].group(2) == "techlead"]
+def log_ai(tid, want):
+    """Terminal text of the Claude/OpenCode calls of one ticket. `want` = "planner" (plan, revise, split) or "techlead" (the rest).
+    Older logs filed plan calls under techlead.log, newer ones use planner.log: both files are read and split by what the call did."""
+    tl = sorted(blocks(read(f"{AG}/logs/techlead.log"), HDR_TL) + blocks(read(f"{AG}/logs/planner.log"), HDR_TL), key=lambda b: b["m"].group(1))
+    tools = [b for b in blocks(read(f"{AG}/logs/tools.log"), HDR_TOOLS) if b["m"].group(2) in ("techlead", "planner")]
     out = []
     starts = [epoch(b["m"].group(1)) for b in tl]
     for k, b in enumerate(tl):
         label = b["m"].group(2)
         if not label.startswith(tid + " "):
+            continue
+        is_plan = kind_of(label.split(" ", 1)[-1]) in ("plan", "split")
+        if is_plan != (want == "planner"):
             continue
         ts = epoch(b["m"].group(1))
         # Calls run one after another, so a call's tools block carries its start time (new logs) or its end time (older ones):
@@ -524,6 +539,14 @@ def log_techlead(tid):
         out += b["lines"]
         out.append("")
     return "\n".join(out)
+
+
+def log_techlead(tid):
+    return log_ai(tid, "techlead")
+
+
+def log_planner(tid):
+    return log_ai(tid, "planner")
 
 
 def log_manager(tid):
@@ -557,10 +580,10 @@ def log_dev(tid):
 
 
 def cmd_log(agent, tid, since_etag=""):
-    fn = {"manager": log_manager, "techlead": log_techlead, "dev": log_dev, "activity": log_activity}.get(agent)
+    fn = {"manager": log_manager, "planner": log_planner, "techlead": log_techlead, "dev": log_dev, "activity": log_activity}.get(agent)
     if not fn:
         return {"error": "agent không hợp lệ"}
-    files = {"manager": ["logs/manager.log"], "techlead": ["logs/techlead.log", "logs/tools.log"], "dev": ["run.log", "logs/manager.log"],
+    files = {"manager": ["logs/manager.log"], "planner": ["logs/planner.log", "logs/techlead.log", "logs/tools.log"], "techlead": ["logs/techlead.log", "logs/planner.log", "logs/tools.log"], "dev": ["run.log", "logs/manager.log"],
              "activity": ["logs/activity.log"]}[agent]
     etag = "-".join(f"{int(os.path.getmtime(f'{AG}/{f}') * 1000)}:{os.path.getsize(f'{AG}/{f}')}" for f in files if os.path.exists(f"{AG}/{f}"))
     if since_etag and since_etag == etag:
@@ -993,13 +1016,15 @@ def cmd_readiness():
 LOG_FILES = [
     ("activity", "logs/activity.log", "Log gộp của phòng, theo giờ, màu theo vai (cái bạn thấy ở pane dashboard của tmux)"),
     ("manager", "logs/manager.log", "Daemon Manager: ▶ bắt đầu, ✔ xong, ⚠ lỗi, ⚙ việc tự động, có cả ngày giờ"),
-    ("techlead", "logs/techlead.log", "Tin nhắn cuối của mỗi lượt Tech Lead (lên plan, verify, review, merge)"),
-    ("tools", "logs/tools.log", "Từng tool call của Tech Lead: file đã đọc, lệnh đã chạy (xem lượt nào đọc nhiều)"),
+    ("planner", "logs/planner.log", "Tin nhắn cuối của mỗi lượt Planner (lên plan, sửa plan, tách task, /plan)"),
+    ("techlead", "logs/techlead.log", "Tin nhắn cuối của mỗi lượt Tech Lead (verify, review, merge; log cũ còn cả lên plan)"),
+    ("tools", "logs/tools.log", "Từng tool call của Planner và Tech Lead: file đã đọc, lệnh đã chạy (xem lượt nào đọc nhiều)"),
     ("run", "run.log", "OpenCode (Dev): toàn bộ output của các lượt code, kèm giờ và số giây"),
     ("usage", "logs/usage.log", "Token, chi phí và số lượt của mỗi lần gọi Claude/OpenCode (JSON, có thể xem dạng gọn)"),
     ("plan", "logs/plan.log", "Chế độ /plan (hỏi đáp chỉ đọc)"),
     ("ops", "logs/ops.log", "Lỗi của code kit (room-ops) và cảnh báo như git push thất bại"),
     ("manager.err", "logs/manager.err", "stderr của Manager"),
+    ("planner.err", "logs/planner.err", "stderr của Planner"),
     ("techlead.err", "logs/techlead.err", "stderr của Tech Lead"),
 ]
 ERR_RE = re.compile(r"⚠|⛔|✘|❌|\bERROR\b|\berror\b|[Ll]ỗi|\bfail(ed|ure)?\b|\bFAIL\b|Traceback|[Ee]xception|stuck|kẹt", re.I)

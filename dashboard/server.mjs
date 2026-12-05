@@ -173,7 +173,7 @@ async function createTopic(title) {
 
 // ---------- real time: file watchers -> topics -> Server-Sent Events ----------
 // the log files a room has, by key (same keys as dash_data.py LOG_FILES), relative to .agents/
-const LOG_KEYS = { activity: "logs/activity.log", manager: "logs/manager.log", techlead: "logs/techlead.log", tools: "logs/tools.log", run: "run.log",
+const LOG_KEYS = { activity: "logs/activity.log", manager: "logs/manager.log", planner: "logs/planner.log", "planner.err": "logs/planner.err", techlead: "logs/techlead.log", tools: "logs/tools.log", run: "run.log",
   usage: "logs/usage.log", plan: "logs/plan.log", ops: "logs/ops.log", "manager.err": "logs/manager.err", "techlead.err": "logs/techlead.err" };
 const LOG_TOPIC = Object.fromEntries(Object.entries(LOG_KEYS).map(([k, v]) => [v, `log:${k}`]));
 function topicsOf(filename) {
@@ -366,7 +366,7 @@ async function longPollAnalyze(req, res, project, q) {
 // ---------- API ----------
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
 const TID_RE = /^T\d{1,4}$/;
-const AGENTS = new Set(["manager", "techlead", "dev", "activity"]);
+const AGENTS = new Set(["manager", "planner", "techlead", "dev", "activity"]);
 
 async function api(req, res, url) {
   const m = (re) => url.pathname.match(re);
@@ -574,7 +574,8 @@ async function createProject(req, res) {
         if (room) {
           const say = (role, text) => run("python3", ["-I", path.join(KIT, "scripts", "room-ops.py"), "say", role, text], { cwd: room.path, timeout: 15000 });
           await say("manager", `Phòng **project-${name}** đã sẵn sàng (tạo từ dashboard) 🚀\\n\\n- Thư mục: \`${room.path}\`\\n- Port dev server: \`${port}\`\\n\\nGõ \`/health\` để kiểm tra các agent, \`/task <việc>\` để giao việc.`);
-          await say("techlead", "Chào bạn, mình là **Tech Lead** 🛠\\nMình sẽ lên plan, verify và review cho project này nha.");
+          await say("planner", "Chào bạn, mình là **Planner** 📝\\nMình lo lên plan, sửa plan và tách việc dài cho project này nha.");
+          await say("techlead", "Chào bạn, mình là **Tech Lead** 🛠\\nMình lo verify, review và merge nha.");
           await say("dev", "Hello! Mình là **Senior Dev** ⌨️\\nMình lo viết code và chạy test. Rất vui được làm việc cùng bạn! 💪");
         }
         const gh = job.lines.map((l) => l.match(/https:\/\/github\.com\/\S+/)).find(Boolean);

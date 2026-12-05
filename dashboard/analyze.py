@@ -295,7 +295,7 @@ def compute(dd, rng="7d"):
     # ---- exploration (tool calls per Tech Lead call)
     kinds = collections.defaultdict(list)
     for tcall in tools:
-        if tcall["ts"] < since or tcall["role"] != "techlead":
+        if tcall["ts"] < since or tcall["role"] not in ("techlead", "planner"):
             continue
         kinds[kind_of_label(tcall["label"])].append(tcall)
     explore = []
