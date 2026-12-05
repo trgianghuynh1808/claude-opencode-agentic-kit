@@ -764,7 +764,7 @@ async function analyzeView(main, name) {
 // ---------- cost: every AI call of the room priced, by agent / channel / model / day / task. Polls every 20 s (cheap; the DB is read-only). ----------
 const AGENT_COLOR = { planner: SLOT[0], dev: SLOT[1], techlead: SLOT[2], manager: SLOT[3], other: SLOT[3] };
 const AGENT_NAME = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", manager: "Manager", other: "Khác" };
-const CH_NAME = { anthropic: "Claude API (key công ty)", openai: "OpenAI (gói Plus, quy đổi)", "claude-code": "Claude Code (gói claude.ai)", other: "Khác (chưa có giá)" };
+const CH_NAME = { anthropic: "Claude API key", openai: "OpenAI (gói Plus, quy đổi)", "claude-code": "Claude Code (gói claude.ai)", other: "Khác (chưa có giá)" };
 const usd = (n) => "$" + (Number(n) || 0).toFixed((Number(n) || 0) >= 100 ? 0 : 2);
 async function costView(main, name) {
   const base = `/api/p/${encodeURIComponent(name)}`;
@@ -794,7 +794,7 @@ async function costView(main, name) {
         ${tile("TB mỗi task (API)", d.avg_task_api ? usd(d.avg_task_api) : "—", "ước tính theo giá niêm yết")}${tile("Cache hit", cacheAll + "%", "token đọc từ cache / tổng input")}
         ${tile("Token vào", fmtNum(t.input + t.cache_read + t.cache_write), `ra ${fmtNum(t.output)}`)}${tile("Chưa có giá", fmtNum(t.unpriced), "lượt gọi model ngoài bảng giá", t.unpriced ? "bad" : "")}</div>
       <div class="vgrid">
-        ${card("agent", "Theo agent", "Tiền ước tính của từng vai trong khoảng đã chọn", false)}${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}
+        ${card("agent", "Theo agent", "Tiền ước tính của từng vai trong khoảng đã chọn", false)}${card("chan", "Theo kênh thanh toán", "Claude API key tính tiền theo token; các kênh khác để so sánh", false)}
         ${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
         ${card("model", "Theo model", "Xếp theo tiền, kèm cache hit và thời gian trung bình mỗi lượt", true)}
         ${card("task", "Theo task", "Gộp Planner, Dev, Tech Lead cho từng task: biết task nào đắt", true)}
@@ -880,12 +880,12 @@ async function allCostView(main) {
     const d = data, t = d.totals, y = main.scrollTop, tables = {};
     const apiCh = d.channels.find((c) => c.key === "anthropic"), apiEst = apiCh ? apiCh.est : 0;
     const okProj = d.projects.filter((p) => !p.error), bad = d.projects.filter((p) => p.error);
-    body.innerHTML = `<div class="tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + gname[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), "key công ty, tiền thật")}
+    body.innerHTML = `<div class="tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + gname[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), "tính theo Claude API key")}
         ${tile("Token vào", fmtNum(t.input + t.cache_read + t.cache_write), `ra ${fmtNum(t.output)}`)}${tile("Cache hit", t.cache_hit + "%", "token đọc từ cache / tổng input")}
         ${tile("Số project", String(okProj.length), bad.length ? `${bad.length} project lỗi` : `tổng ${d.projects.length}`)}${tile("Chưa có giá", fmtNum(t.unpriced), "lượt gọi model ngoài bảng giá", t.unpriced ? "bad" : "")}</div>
       <div class="vgrid">
         ${card("proj", "Theo project", "Tiền ước tính của từng project trong khoảng đã chọn", false)}${card("agent", "Theo agent", "Tổng của từng vai trên các project đã chọn", false)}
-        ${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
+        ${card("chan", "Theo kênh thanh toán", "Claude API key tính tiền theo token; các kênh khác để so sánh", false)}${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
         ${card("model", "Theo model", "Xếp theo tiền, kèm cache hit", true)}
       </div>
       <p class="muted" style="font-size:12px">${bad.length ? `Không đọc được: ${bad.map((p) => `${esc(p.name)} (${esc(p.error)})`).join("; ")}. ` : ""}${d.notes.map(esc).join(" · ")} Cập nhật ${esc(String(d.now).slice(11, 19))}.</p>`;
