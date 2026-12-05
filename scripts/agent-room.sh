@@ -120,7 +120,7 @@ BOARD
 
   touch .gitignore
   for e in ".agents/board.md" ".agents/room.env" ".agents/inbox/" ".agents/outbox/" ".agents/screenshots/" ".agents/logs/" ".agents/manager.lock" ".agents/manager.sig" ".agents/kit-dir" ".agents/kit-version" ".agents/watcher.pid" ".agents/plan.pid" ".agents/plan/" ".agents/plan-feedback/" ".agents/board-archive/" ".agents/notices/" ".agents/progress/" ".agents/timeline/" ".agents/attachments/" ".agents/bin/"; do
-    grep -qxF "$e" .gitignore || { echo "$e" >> .gitignore; echo "  ✓ .gitignore: $e"; }
+    grep -qxF "$e" .gitignore || git check-ignore -q "$e" 2>/dev/null || { echo "$e" >> .gitignore; echo "  ✓ .gitignore: $e"; }
   done
 
   local reg; reg="$(rooms_file)"

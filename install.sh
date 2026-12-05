@@ -95,7 +95,7 @@ echo ""
 echo ".gitignore:"
 touch "$TARGET/.gitignore"
 for entry in ".agents/board.md" ".agents/room.env" ".agents/kit-dir" ".agents/kit-version" ".agents/watcher.pid" ".agents/plan.pid" ".agents/plan/" ".agents/plan-feedback/" ".agents/board-archive/" ".agents/notices/" ".agents/progress/" ".agents/timeline/" ".agents/attachments/" ".agents/bin/" ".agents/queue/" ".agents/status/" ".agents/run.log" "test-results/" "playwright-report/"; do
-  if grep -qxF "$entry" "$TARGET/.gitignore" || grep -qxF "/$entry" "$TARGET/.gitignore"; then
+  if grep -qxF "$entry" "$TARGET/.gitignore" || grep -qxF "/$entry" "$TARGET/.gitignore" || git -C "$TARGET" check-ignore -q "$entry" 2>/dev/null; then   # đã bị ignore (kể cả .git/info/exclude) thì không đụng .gitignore của project
     echo "  • $entry đã có"
   else
     echo "$entry" >> "$TARGET/.gitignore"

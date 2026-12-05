@@ -17,6 +17,9 @@ check "patch-claude: CLAUDE.md riêng của project được bỏ qua, không b�
 bash "$SRC/install.sh" "$T/own" >/dev/null 2>&1
 check "cài lại: không nhân đôi ghi chú trong AGENTS.md"              '[[ "$(grep -c "ĐỌC NÓ TRƯỚC" "$T/own/AGENTS.md")" == 1 ]]'
 
+mk excl; printf '.agents/\nAGENTS.md\nscripts/\n' > "$T/excl/.git/info/exclude"; bash "$SRC/install.sh" "$T/excl" >/dev/null 2>&1
+check "mục đã bị ignore qua .git/info/exclude: install không thêm gì vào .gitignore" '[[ ! -s "$T/excl/.gitignore" ]] || ! grep -q "^.agents/board.md" "$T/excl/.gitignore"'
+
 mk fresh; bash "$SRC/install.sh" "$T/fresh" >/dev/null 2>&1
 check "patch-claude: CLAUDE.md dẫn xuất từ template vẫn được cập nhật bình thường" '[[ "$(python3 "$SRC/tools/kit-lib.py" patch-claude "$T/fresh")" != skipped ]]'
 check "project mới: CLAUDE.md là bản mẫu, AGENTS.md không có ghi chú trỏ" 'cmp -s "$T/fresh/CLAUDE.md" "$SRC/template/CLAUDE.md" && ! grep -q "ĐỌC NÓ TRƯỚC" "$T/fresh/AGENTS.md"'
