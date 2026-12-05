@@ -934,7 +934,7 @@ def cmd_epic(args, images=None):
     """/epic <request>: the whole message is ONE long request, split by the Tech Lead whatever its length."""
     text = args.strip()
     if not text:
-        return "Bạn mô tả việc dài cần tách nhé 📝\nCách dùng: `/epic <việc cần làm>`, cả tin nhắn là một yêu cầu, mình sẽ nhờ Tech Lead tách thành các task có thứ tự."
+        return "Bạn mô tả việc dài cần tách nhé 📝\nCách dùng: `/epic <việc cần làm>`, cả tin nhắn là một yêu cầu, mình sẽ nhờ Planner tách thành các task có thứ tự."
     return cmd_auto(args, images, force_split=True)
 
 
@@ -995,8 +995,8 @@ def cmd_auto(args, images=None, force_split=False):
             + "\n".join(f"{i + 1}. {short(t, 110)}" for i, t in enumerate(items))
             + (f"\n\n📎 **Đính kèm:** {attach_summary(attached)}. Mình đã copy vào `.agents/attachments/{'` và `'.join(f'T{first + k:02d}' for k in range(len(new)))}/` để Tech Lead và Dev đọc." if attached else "")
             + (f"\n⚠️ Không copy được: {'; '.join(att_bad)}" if att_bad else "")
-            + (f"\n\n✂️ **{', '.join(splitting)}** dài nhiều ý nên Tech Lead sẽ tách thành các task nhỏ có thứ tự trước, rồi mới làm từng task." if splitting else "")
-            + "\n\nTech Lead sẽ lên plan ngay đây ✨ "
+            + (f"\n\n✂️ **{', '.join(splitting)}** dài nhiều ý nên Planner sẽ tách thành các task nhỏ có thứ tự trước, rồi mới làm từng task." if splitting else "")
+            + "\n\nPlanner sẽ lên plan ngay đây ✨ "
             + ("Plan ổn thì mình giao OpenCode luôn." if auto else "Plan nào xong mình cũng gửi thẻ để bạn duyệt."))
 
 
@@ -1517,7 +1517,7 @@ def cmd_approve(slug, by_user=False):
     return f"✅ {t['id']}: plan đã duyệt, giao cho OpenCode."
 
 
-NO_PLAN_WAITING = "Không có plan nào đang chờ bạn duyệt 🤷\nKhi Tech Lead lên plan xong, mình sẽ gửi thẻ để bạn duyệt nhé."
+NO_PLAN_WAITING = "Không có plan nào đang chờ bạn duyệt 🤷\nKhi Planner lên plan xong, mình sẽ gửi thẻ để bạn duyệt nhé."
 
 
 def awaiting_task(key="", states=("awaiting_plan",)):
@@ -1600,7 +1600,7 @@ def cmd_plan_revise(arg, images=None):
     if needs_info:
         for f in glob.glob(f"{AG}/notices/skip-{t['id']}-*"):
             os.remove(f)
-        return f"Cảm ơn bạn, mình nhờ Tech Lead lên plan **{t['id']}** lại với thông tin này nha 🙏" + attach_note
+        return f"Cảm ơn bạn, mình nhờ Planner lên plan **{t['id']}** lại với thông tin này nha 🙏" + attach_note
     try:   # the card must be sent again for the revised plan
         pf = f"{PROGRESS_DIR}/{t['slug']}.json"
         with open(pf, encoding="utf8") as f:
@@ -1610,7 +1610,7 @@ def cmd_plan_revise(arg, images=None):
             json.dump(st, f, ensure_ascii=False)
     except (OSError, ValueError):
         pass
-    return f"Mình nhờ Tech Lead sửa plan **{t['id']}** theo góp ý của bạn nha ✏️\nXong mình sẽ gửi lại thẻ để bạn duyệt." + attach_note
+    return f"Mình nhờ Planner sửa plan **{t['id']}** theo góp ý của bạn nha ✏️\nXong mình sẽ gửi lại thẻ để bạn duyệt." + attach_note
 
 
 def cmd_review_note(task_id, reasons):
@@ -2667,7 +2667,7 @@ def cmd_inbox(path):
         reply = cmd_usage(int(args.split()[0]) if args.split() and args.split()[0].isdigit() else 1)
     elif cmd == "/plan":
         if not args:
-            reply = ("Bạn muốn hỏi gì về project nè? 🔍\nCách dùng: `/plan <câu hỏi>`. Mình và Tech Lead sẽ đọc code rồi tổng hợp gửi bạn, "
+            reply = ("Bạn muốn hỏi gì về project nè? 🔍\nCách dùng: `/plan <câu hỏi>`. Mình và Planner sẽ đọc code rồi tổng hợp gửi bạn, "
                      "không sửa gì và không tạo task nào hết.")
         else:
             return 5  # the daemon starts a read-only Q&A job (Tech Lead reads, Manager summarizes)

@@ -244,7 +244,7 @@ if (DISCOVERY) {
 }
 
 // ---------- compose: a command typed without its text gets a reply prompt; replies (and pictures) complete it ----------
-const HELP_UNKNOWN = "Mình chỉ hiểu mấy lệnh này thôi nha 😅\n- `/task <việc cần làm>` · giao việc, mỗi dòng một việc (`/auto` vẫn dùng được)\n- `/epic <việc dài>` · giao một việc dài nhiều ý, Tech Lead tách thành các task có thứ tự phụ thuộc\n- `@tên` trong `/task` hoặc `/revise` · đính kèm file hoặc thư mục trong Downloads/Desktop (`@Succulents`, `@\"~/Downloads/tên có dấu cách\"`) · `/ls` xem có gì\n- `/status` · xem tiến độ\n- `/health` · kiểm tra các agent\n- `/usage` · xem mức dùng token\n- `/plan <câu hỏi>` · hỏi đáp, phân tích (chỉ đọc)\n- `/automode on|off` · bật: tự duyệt plan · tắt: bạn duyệt từng plan\n- `/config` · xem hoặc đổi cấu hình\n- `/approve` · `/revise <góp ý>` · `/reject` · duyệt, nhờ sửa hoặc hủy plan\n- `/clear` · dọn board và trạng thái cũ\n- `/clearlog` · dọn log chạy\n- `/stop` · dừng lại\n- `/resume` · chạy tiếp · `/resume T03` thử lại một task bị chặn\n- `/ship` · đưa lên main\n- `/newroom <tên> <port>` · tạo phòng mới";
+const HELP_UNKNOWN = "Mình chỉ hiểu mấy lệnh này thôi nha 😅\n- `/task <việc cần làm>` · giao việc, mỗi dòng một việc (`/auto` vẫn dùng được)\n- `/epic <việc dài>` · giao một việc dài nhiều ý, Planner tách thành các task có thứ tự phụ thuộc\n- `@tên` trong `/task` hoặc `/revise` · đính kèm file hoặc thư mục trong Downloads/Desktop (`@Succulents`, `@\"~/Downloads/tên có dấu cách\"`) · `/ls` xem có gì\n- `/status` · xem tiến độ\n- `/health` · kiểm tra các agent\n- `/usage` · xem mức dùng token\n- `/plan <câu hỏi>` · hỏi đáp, phân tích (chỉ đọc)\n- `/automode on|off` · bật: tự duyệt plan · tắt: bạn duyệt từng plan\n- `/config` · xem hoặc đổi cấu hình\n- `/approve` · `/revise <góp ý>` · `/reject` · duyệt, nhờ sửa hoặc hủy plan\n- `/clear` · dọn board và trạng thái cũ\n- `/clearlog` · dọn log chạy\n- `/stop` · dừng lại\n- `/resume` · chạy tiếp · `/resume T03` thử lại một task bị chặn\n- `/ship` · đưa lên main\n- `/newroom <tên> <port>` · tạo phòng mới";
 const prompts = new PromptStore();
 const albums = new Map<string, { ctx: Context; text: string; images: ImageRef[]; timer: NodeJS.Timeout }>();
 
@@ -714,7 +714,7 @@ if (!DISCOVERY) {
     { command: "automode", description: "Tự duyệt plan (on) hay bạn duyệt (off): /automode on|off" },
     { command: "config", description: "Xem hoặc đổi cấu hình: /config approval auto" },
     { command: "approve", description: "Duyệt plan đang chờ" },
-    { command: "revise", description: "Nhờ Tech Lead sửa plan: /revise <góp ý>" },
+    { command: "revise", description: "Nhờ Planner sửa plan: /revise <góp ý>" },
     { command: "reject", description: "Hủy plan đang chờ" },
     { command: "clear", description: "Dọn board và trạng thái cũ (có xác nhận)" },
     { command: "clearlog", description: "Dọn log chạy, giữ vài trăm dòng cuối" },

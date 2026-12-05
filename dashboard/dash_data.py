@@ -601,7 +601,7 @@ def cmd_log(agent, tid, since_etag=""):
 # (key, label, group, kind, options/range, default, help). Kinds: bool, enum, int, text, model, paths. Stored in .agents/room.env.
 CONFIG_SCHEMA = [
     ("PLAN_APPROVAL", "Duyệt plan", "Chạy việc", "enum", ["auto", "ask"], "auto", "auto = tự duyệt, chỉ dừng khi rủi ro hoặc thiếu ngữ cảnh · ask = luôn chờ bạn duyệt bằng thẻ"),
-    ("AUTO_SPLIT", "Tách việc", "Chạy việc", "enum", ["lines", "claude", "smart"], "lines", "lines = mỗi dòng một task · smart = việc dài được Tech Lead tách thành các task có thứ tự · claude = Manager tách"),
+    ("AUTO_SPLIT", "Tách việc", "Chạy việc", "enum", ["lines", "claude", "smart"], "lines", "lines = mỗi dòng một task · smart = việc dài được Planner tách thành các task có thứ tự · claude = Manager tách"),
     ("SPLIT_MIN_CHARS", "Ngưỡng việc dài (ký tự)", "Chạy việc", "int", [100, 5000], "300", "Dòng /task từ ngần này ký tự được coi là việc dài khi AUTO_SPLIT=smart"),
     ("MAX_FIX_CYCLES", "Số vòng sửa tối đa", "Chạy việc", "int", [1, 5], "2", "Verify fail thì sửa tối đa ngần này vòng trước khi báo kẹt"),
     ("KEEP_SHIPPED", "Giữ task đã ship", "Chạy việc", "int", [0, 50], "5", "Số task đã ship giữ lại trên board sau /ship"),
