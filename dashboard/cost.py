@@ -2,7 +2,8 @@
 
 Sources:
   - OpenCode DB (~/.local/share/opencode/opencode.db, sessions of THIS project's directory): every assistant message with its tokens.
-    A session is classified by its first text part: "luật lên plan" -> Planner, "LẦN LƯỢT" -> Dev, anything else -> other.
+    A session is classified by its first text part: "luật lên plan" or "CHẾ ĐỘ PLAN" (/plan Q&A, Manager's summary) -> Planner,
+    "LẦN LƯỢT" -> Dev, anything else -> other. All plan work (plan, revise, split, /plan Q&A) counts as Planner.
   - .agents/logs/usage.log, rows of Claude Code (Tech Lead verify/review/merge, Manager, and Planner when it runs on Claude): cost_usd as Claude Code reports.
 Two money columns, never mixed up:
   - est_usd   = tokens x list price (PRICES of scripts/cost-report.py). This is what a pay-per-token key would be billed.
@@ -14,7 +15,7 @@ Room setting BUDGET_USD_MONTH (room.env, optional) draws the budget meter agains
 import collections, datetime as D, importlib.util, json, os, re, sqlite3
 
 DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
-AGENTS = [("planner", "Planner"), ("dev", "Dev"), ("techlead", "Tech Lead"), ("manager", "Manager"), ("ask", "Hỏi đáp /plan"), ("other", "Khác")]
+AGENTS = [("planner", "Planner"), ("dev", "Dev"), ("techlead", "Tech Lead"), ("manager", "Manager"), ("other", "Khác")]
 RANGES = {"24h": 1, "7d": 7, "30d": 30, "all": 100000}
 
 
@@ -36,12 +37,13 @@ def _channel(prov, engine=""):
 
 def _classify_session(text):
     t = text or ""
-    if "luật lên plan" in t: return "planner"
+    if "luật lên plan" in t or "CHẾ ĐỘ PLAN" in t: return "planner"
     if "LẦN LƯỢT" in t: return "dev"
     return "other"
 
 
 def _task_of(kind, text):
+    if "CHẾ ĐỘ PLAN" in (text or ""): return ""   # /plan Q&A is not the work of one task
     if kind == "dev":
         m = re.search(r"task-(\d+)-", text or "")
     else:
@@ -51,9 +53,8 @@ def _task_of(kind, text):
 
 def _usage_kind(row):
     label = str(row.get("label", ""))
+    if any(k in label for k in ("plan: tổng hợp", "plan: tìm hiểu", "lên plan", "sửa plan", "tách task")): return "planner"
     if row.get("role") == "manager": return "manager"
-    if "plan: tìm hiểu" in label: return "ask"
-    if any(k in label for k in ("lên plan", "sửa plan", "tách task")): return "planner"
     if "verify" in label: return "techlead"
     return "other"
 
@@ -65,7 +66,7 @@ def _env_float(dd, key):
     return 0.0
 
 
-GROUPS = {"planner": ("planner",), "dev": ("dev",), "techlead": ("techlead",), "rest": ("manager", "ask", "other")}
+GROUPS = {"planner": ("planner",), "dev": ("dev",), "techlead": ("techlead",), "rest": ("manager", "other")}
 
 
 def compute(dd, rng="7d", agent="all"):

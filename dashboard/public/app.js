@@ -118,6 +118,7 @@ function renderSide() {
     <div class="brand"><div class="logo">&gt;_</div><div>Agent Rooms<br><small style="color:var(--dim);font-weight:400">dashboard</small></div></div>
     <div class="sec-title">Projects</div>${projs}
     <button class="btn block ${page === "new" ? "primary" : ""}" data-go="new">＋ Tạo project</button>
+    <button class="btn block" id="allcost-btn" title="Tổng chi phí của các agent trên mọi project">💰 Chi phí tất cả project</button>
     ${nav}
     <div class="side-foot"><span class="livebadge"><i></i><span class="on">trực tiếp</span><span class="off">mất kết nối, đang nối lại…</span></span><br>${m ? `kit <code>${esc(m.kit_version)}</code><br>bridge Telegram: ${m.bridge_running ? "🟢 chạy" : "⚪ tắt"}` : ""}</div>`;
 }
@@ -125,6 +126,7 @@ document.addEventListener("click", async (e) => {
   const cl = e.target.closest(".clamp"); if (cl) cl.classList.toggle("open");
   const star = e.target.closest("[data-star]");
   if (star) { e.stopPropagation(); try { await api("/api/default", { method: "POST", body: { name: star.dataset.star } }); await loadProjects(); renderSide(); toast(`★ ${star.dataset.star} là project mặc định`); } catch (x) { toast(x.message, true); } return; }
+  if (e.target.closest("#allcost-btn")) { allCostModal(); return; }
   const g = e.target.closest("[data-go]"); if (g && !e.target.closest("a[href]")) go(g.dataset.go);
 });
 
@@ -760,8 +762,8 @@ async function analyzeView(main, name) {
 }
 
 // ---------- cost: every AI call of the room priced, by agent / channel / model / day / task. Polls every 20 s (cheap; the DB is read-only). ----------
-const AGENT_COLOR = { planner: SLOT[0], dev: SLOT[1], techlead: SLOT[2], manager: SLOT[3], ask: SLOT[3], other: SLOT[3] };
-const AGENT_NAME = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", manager: "Manager", ask: "Hỏi đáp /plan", other: "Khác" };
+const AGENT_COLOR = { planner: SLOT[0], dev: SLOT[1], techlead: SLOT[2], manager: SLOT[3], other: SLOT[3] };
+const AGENT_NAME = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", manager: "Manager", other: "Khác" };
 const CH_NAME = { anthropic: "Claude API (key công ty)", openai: "OpenAI (gói Plus, quy đổi)", "claude-code": "Claude Code (gói claude.ai)", other: "Khác (chưa có giá)" };
 const usd = (n) => "$" + (Number(n) || 0).toFixed((Number(n) || 0) >= 100 ? 0 : 2);
 async function costView(main, name) {
@@ -770,7 +772,7 @@ async function costView(main, name) {
   let timer = null; S.cleanup.push(() => { alive = false; clearTimeout(timer); });
   main.innerHTML = `<div class="page" id="cop" style="max-width:1240px"><div class="page-head"><h1>Chi phí</h1><span class="badge">${esc(name)}</span><span class="grow"></span><span class="chip" id="costat">đang tải…</span></div>
     <div class="filters" id="cofilters">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
-    <div class="filters" id="coagents"><span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Agent</span>${[["all", "Tất cả"], ["planner", "📝 Planner"], ["dev", "⌨️ Dev"], ["techlead", "🛠 Tech Lead"], ["rest", "🧭 Manager, hỏi đáp, khác"]].map(([k, v]) => `<button data-a="${k}">${v}</button>`).join("")}</div>
+    <div class="filters" id="coagents"><span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Agent</span>${[["all", "Tất cả"], ["planner", "📝 Planner"], ["dev", "⌨️ Dev"], ["techlead", "🛠 Tech Lead"], ["rest", "🧭 Manager, khác"]].map(([k, v]) => `<button data-a="${k}">${v}</button>`).join("")}</div>
     <div id="cobody" class="anbody"></div></div>`;
   const root = $("#cop"); wireTips(root); const body = $("#cobody");
   const setFilters = () => { $$("[data-r]", root).forEach((b) => b.classList.toggle("on", b.dataset.r === range)); $$("[data-a]", root).forEach((b) => b.classList.toggle("on", b.dataset.a === agent)); }; setFilters();
@@ -788,12 +790,12 @@ async function costView(main, name) {
       : `<div class="card" style="padding:10px 14px;color:var(--dim);font-size:13px">Chưa đặt ngân sách tháng. Thêm <code>BUDGET_USD_MONTH="30"</code> vào <code>.agents/room.env</code> để hiện thanh ngân sách cho Claude API (tháng này đã tiêu ${usd(bg.month_spent)}).</div>`;
     const cacheAll = t.cache_hit;
     body.innerHTML = `${meter}
-      <div class="tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + ({ planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, hỏi đáp, khác" })[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), `hôm nay ${usd(bg.today_api)}`)}
+      <div class="tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + ({ planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, khác" })[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), `hôm nay ${usd(bg.today_api)}`)}
         ${tile("TB mỗi task (API)", d.avg_task_api ? usd(d.avg_task_api) : "—", "ước tính theo giá niêm yết")}${tile("Cache hit", cacheAll + "%", "token đọc từ cache / tổng input")}
         ${tile("Token vào", fmtNum(t.input + t.cache_read + t.cache_write), `ra ${fmtNum(t.output)}`)}${tile("Chưa có giá", fmtNum(t.unpriced), "lượt gọi model ngoài bảng giá", t.unpriced ? "bad" : "")}</div>
       <div class="vgrid">
         ${card("agent", "Theo agent", "Tiền ước tính của từng vai trong khoảng đã chọn", false)}${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}
-        ${card("day", "Theo ngày", "Cột chồng theo agent (Manager, hỏi đáp và khác gộp chung)", true)}
+        ${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
         ${card("model", "Theo model", "Xếp theo tiền, kèm cache hit và thời gian trung bình mỗi lượt", true)}
         ${card("task", "Theo task", "Gộp Planner, Dev, Tech Lead cho từng task: biết task nào đắt", true)}
         ${card("top", "12 lượt gọi đắt nhất", "Thường là lượt đọc lại nhiều file hoặc cache không ăn", true)}
@@ -806,8 +808,8 @@ async function costView(main, name) {
     tables.agent = table(["Agent", "Lượt", "Input", "Cache đọc", "Output", "Ước tính", "Cache hit"], ag.map((a) => [a.label, a.calls, fmtNum(a.input), fmtNum(a.cache_read), fmtNum(a.output), usd(a.est), a.cache_hit + "%"]));
     hbars($("#b-chan"), d.channels.map((c) => ({ label: CH_NAME[c.key] || c.key, value: c.est, text: `${usd(c.est)} · ${c.calls} lượt`, color: SLOT[0] })), { labelW: 170, aria: "chi phí theo kênh" });
     tables.chan = table(["Kênh", "Lượt", "Ước tính"], d.channels.map((c) => [CH_NAME[c.key] || c.key, c.calls, usd(c.est)]));
-    const grp = ["planner", "dev", "techlead", "rest"], gname = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, hỏi đáp, khác" };
-    const val = (day, g) => g === "rest" ? ["manager", "ask", "other"].reduce((a, k) => a + ((d.per_day_agent[day] || {})[k] || 0), 0) : (d.per_day_agent[day] || {})[g] || 0;
+    const grp = ["planner", "dev", "techlead", "rest"], gname = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, khác" };
+    const val = (day, g) => g === "rest" ? ["manager", "other"].reduce((a, k) => a + ((d.per_day_agent[day] || {})[k] || 0), 0) : (d.per_day_agent[day] || {})[g] || 0;
     const ser = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], values: d.days.map((day) => val(day, g)) }));
     columns($("#b-day"), d.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), ser, { yFmt: usd, height: 240, aria: "chi phí mỗi ngày theo agent",
       tipFor: (i) => ({ title: d.days[i], rows: ser.map((s) => ({ label: s.label, value: usd(s.values[i]), color: s.color })).concat([{ label: "tổng", value: usd(ser.reduce((a, s) => a + s.values[i], 0)) }]) }) });
@@ -818,7 +820,7 @@ async function costView(main, name) {
     tables.model = table(["Model", "Kênh", "Lượt", "Input", "Cache đọc", "Cache ghi", "Output", "Ước tính", "Cache hit", "TB/lượt", "Ghi chú"],
       d.models.map((m) => [m.key, CH_NAME[m.channel] || m.channel, m.calls, fmtNum(m.input), fmtNum(m.cache_read), fmtNum(m.cache_write), fmtNum(m.output), usd(m.est), m.cache_hit + "%", m.avg_sec ? fmtDur(m.avg_sec) : "—", m.unpriced ? "chưa có giá" : ""]));
     const tk = d.tasks.slice(-14);
-    hstack($("#b-task"), tk.map((x) => { const parts = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], value: g === "rest" ? ["manager", "ask", "other"].reduce((a, k) => a + (x.by_agent[k] || 0), 0) : x.by_agent[g] || 0 }));
+    hstack($("#b-task"), tk.map((x) => { const parts = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], value: g === "rest" ? ["manager", "other"].reduce((a, k) => a + (x.by_agent[k] || 0), 0) : x.by_agent[g] || 0 }));
       return { label: x.id, parts, total: x.total, tip: { title: `${x.id} · ${x.calls} lượt`, rows: parts.filter((p) => p.value > 0).map((p) => ({ label: p.label, value: usd(p.value), color: p.color })).concat([{ label: "tổng", value: usd(x.total) }]) } }; }), { aria: "chi phí theo task" });
     $("#b-task").insertAdjacentHTML("afterbegin", legend(grp.map((g, i) => ({ label: gname[g], color: SLOT[i] }))));
     tables.task = table(["Task", "Bắt đầu", "Lượt", "Planner", "Dev", "Tech Lead", "Tổng"], d.tasks.map((x) => [x.id, x.first, x.calls, usd(x.by_agent.planner), usd(x.by_agent.dev), usd(x.by_agent.techlead), usd(x.total)]));
@@ -847,6 +849,74 @@ async function costView(main, name) {
   $("#cofilters").addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return; range = b.dataset.r; sessionStorage.setItem("co:range", range); data = null; setFilters(); clearTimeout(timer); load(); });
   let rt; const onResize = () => { clearTimeout(rt); rt = setTimeout(() => data && draw(), 200); };
   window.addEventListener("resize", onResize); S.cleanup.push(() => window.removeEventListener("resize", onResize));
+  load();
+}
+
+// ---------- all-projects cost popup: GET /api/cost merges the cost of every project; filters like the per-project Chi phí page ----------
+function allCostModal() {
+  if ($("#allcost-modal")) return;
+  const RANGES = ["24h", "7d", "30d", "all"], AGENTS = ["all", "planner", "dev", "techlead", "rest"];
+  const saved = (k, ok, d) => { const v = sessionStorage.getItem(k); return ok.includes(v) ? v : d; };
+  let range = saved("coall:range", RANGES, "7d"), agent = saved("coall:agent", AGENTS, "all"), data = null, alive = true, rt = null, seq = 0;
+  const modal = document.createElement("div"); modal.id = "allcost-modal"; modal.className = "modal-overlay";
+  modal.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true" aria-label="Chi phí tất cả project">
+    <div class="page-head"><h1>Chi phí tất cả project</h1><span class="grow"></span><span class="chip" id="allcost-stat">đang tải…</span><button class="btn small" id="allcost-close" title="Đóng (Esc)" aria-label="Đóng">✕</button></div>
+    <div class="filters" id="allcost-ranges">${[["24h", "24 giờ"], ["7d", "7 ngày"], ["30d", "30 ngày"], ["all", "Tất cả"]].map(([k, v]) => `<button data-r="${k}">${v}</button>`).join("")}</div>
+    <div class="filters" id="allcost-agents"><span class="dim" style="align-self:center;font-size:12px;margin-right:4px">Agent</span>${[["all", "Tất cả"], ["planner", "📝 Planner"], ["dev", "⌨️ Dev"], ["techlead", "🛠 Tech Lead"], ["rest", "🧭 Manager, khác"]].map(([k, v]) => `<button data-a="${k}">${v}</button>`).join("")}</div>
+    <div id="allcost-body" class="anbody"></div></div>`;
+  document.body.append(modal);
+  const box = $(".modal-box", modal), body = $("#allcost-body", modal); wireTips(modal);
+  const close = () => { alive = false; clearTimeout(rt); window.removeEventListener("resize", onResize); document.removeEventListener("keydown", onKey); modal.remove(); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  const onResize = () => { clearTimeout(rt); rt = setTimeout(() => alive && data && draw(), 200); };
+  document.addEventListener("keydown", onKey); window.addEventListener("resize", onResize);
+  $("#allcost-close", modal).addEventListener("click", close);
+  modal.addEventListener("mousedown", (e) => { if (e.target === modal) close(); });
+  const setFilters = () => { $$("[data-r]", modal).forEach((b) => b.classList.toggle("on", b.dataset.r === range)); $$("[data-a]", modal).forEach((b) => b.classList.toggle("on", b.dataset.a === agent)); }; setFilters();
+  const tile = (l, v, sub) => `<div class="card tile"><span class="tl">${esc(l)}</span><b>${esc(v)}</b>${sub ? `<span class="ts">${esc(sub)}</span>` : ""}</div>`;
+  const card = (id, title, sub, wide) => `<section class="vcard ${wide ? "wide" : ""}"><header><div><h3>${esc(title)}</h3><p>${esc(sub)}</p></div></header><div class="cbody" id="ac-${id}"></div></section>`;
+  const draw = () => {
+    const d = data, t = d.totals, y = box.scrollTop;
+    const apiCh = d.channels.find((c) => c.key === "anthropic"), apiEst = apiCh ? apiCh.est : 0;
+    const okProj = d.projects.filter((p) => !p.error), bad = d.projects.filter((p) => p.error);
+    const gname = { planner: "Planner", dev: "Dev", techlead: "Tech Lead", rest: "Manager, khác" };
+    body.innerHTML = `<div class="tiles allcost-tiles">${tile(agent === "all" ? "Tổng ước tính" : "Ước tính · " + gname[agent], usd(t.est), `${fmtNum(t.calls)} lượt gọi AI`)}${tile("Claude API", usd(apiEst), "key công ty, tiền thật")}
+        ${tile("Số lượt gọi", fmtNum(t.calls), `cache hit ${t.cache_hit}%`)}${tile("Số project", String(okProj.length), bad.length ? `${bad.length} project lỗi` : `tổng ${d.projects.length}`)}</div>
+      <div class="vgrid">
+        ${card("proj", "Theo project", "Tiền ước tính của từng project trong khoảng đã chọn", false)}${card("agent", "Theo agent", "Tổng của từng vai trên mọi project", false)}
+        ${card("day", "Theo ngày", "Cột chồng theo agent (Manager và khác gộp chung)", true)}
+        ${card("chan", "Theo kênh thanh toán", "Claude API là tiền thật; các kênh khác để so sánh", false)}
+        ${card("model", "Theo model", "Xếp theo tiền, kèm cache hit", true)}
+      </div>
+      <p class="muted" style="font-size:12px">${bad.length ? `Không đọc được: ${bad.map((p) => `${esc(p.name)} (${esc(p.error)})`).join("; ")}. ` : ""}${d.notes.map(esc).join(" · ")} Cập nhật ${esc(String(d.now).slice(11, 19))}.</p>`;
+    wireTips(modal);
+    hbars($("#ac-proj"), okProj.filter((p) => p.est > 0 || p.calls > 0).map((p) => ({ label: p.name, value: p.est, text: `${usd(p.est)} · ${p.calls} lượt`, color: SLOT[0],
+      tip: { title: p.name, rows: [{ label: "ước tính", value: usd(p.est), color: SLOT[0] }, { label: "lượt gọi", value: String(p.calls) }] } })), { labelW: 130, aria: "chi phí theo project" });
+    hbars($("#ac-agent"), d.agents.map((a) => ({ label: a.label, value: a.est, text: `${usd(a.est)} · ${a.calls} lượt`, color: AGENT_COLOR[a.key] || SLOT[3],
+      tip: { title: a.label, rows: [{ label: "ước tính", value: usd(a.est), color: AGENT_COLOR[a.key] }, { label: "lượt gọi", value: String(a.calls) }, { label: "cache hit", value: a.cache_hit + "%" }] } })), { labelW: 110, aria: "chi phí theo agent" });
+    const grp = ["planner", "dev", "techlead", "rest"];
+    const val = (day, g) => g === "rest" ? ["manager", "other"].reduce((a, k) => a + ((d.per_day_agent[day] || {})[k] || 0), 0) : (d.per_day_agent[day] || {})[g] || 0;
+    const ser = grp.map((g, i) => ({ key: g, label: gname[g], color: SLOT[i], values: d.days.map((day) => val(day, g)) }));
+    columns($("#ac-day"), d.days.map((x) => ({ label: x.slice(5).replace("-", "/"), title: x })), ser, { yFmt: usd, height: 220, aria: "chi phí mỗi ngày theo agent",
+      tipFor: (i) => ({ title: d.days[i], rows: ser.map((s) => ({ label: s.label, value: usd(s.values[i]), color: s.color })).concat([{ label: "tổng", value: usd(ser.reduce((a, s) => a + s.values[i], 0)) }]) }) });
+    if (d.days.length) $("#ac-day").insertAdjacentHTML("afterbegin", legend(ser.map((s) => ({ label: s.label, color: s.color }))));
+    hbars($("#ac-chan"), d.channels.map((c) => ({ label: CH_NAME[c.key] || c.key, value: c.est, text: `${usd(c.est)} · ${c.calls} lượt`, color: SLOT[0] })), { labelW: 170, aria: "chi phí theo kênh" });
+    $("#ac-model").innerHTML = table(["Model", "Kênh", "Lượt", "Input", "Cache đọc", "Cache ghi", "Output", "Ước tính", "Cache hit", "Ghi chú"],
+      d.models.map((m) => [m.key, CH_NAME[m.channel] || m.channel, m.calls, fmtNum(m.input), fmtNum(m.cache_read), fmtNum(m.cache_write), fmtNum(m.output), usd(m.est), m.cache_hit + "%", m.unpriced ? "chưa có giá" : ""]));
+    box.scrollTop = y;
+  };
+  const load = async () => {
+    const me = ++seq;
+    $("#allcost-stat", modal).textContent = "đang tải…"; $("#allcost-stat", modal).classList.remove("warn");
+    try {
+      const d = await api(`/api/cost?range=${range}&agent=${agent}`);
+      if (!alive || me !== seq) return;
+      data = d; draw();
+      $("#allcost-stat", modal).textContent = `cập nhật ${String(d.now).slice(11, 19)}`;
+    } catch (e) { if (!alive || me !== seq) return; const el = $("#allcost-stat", modal); el.textContent = "lỗi: " + e.message; el.classList.add("warn"); }
+  };
+  $("#allcost-agents", modal).addEventListener("click", (e) => { const b = e.target.closest("[data-a]"); if (!b || b.dataset.a === agent) return; agent = b.dataset.a; sessionStorage.setItem("coall:agent", agent); setFilters(); load(); });
+  $("#allcost-ranges", modal).addEventListener("click", (e) => { const b = e.target.closest("[data-r]"); if (!b || b.dataset.r === range) return; range = b.dataset.r; sessionStorage.setItem("coall:range", range); setFilters(); load(); });
   load();
 }
 

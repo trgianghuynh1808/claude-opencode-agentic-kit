@@ -19,6 +19,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { mergeCosts } from "./costmerge.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT = path.dirname(HERE);
@@ -395,6 +396,15 @@ async function api(req, res, url) {
     const def = all.some((x) => x.name === chosen) ? chosen : (all[0] && all[0].name) || null;
     const list = await Promise.all(all.map((x) => projectSummary(x, def)));
     return json(res, 200, { projects: list, default: def });
+  }
+  if (url.pathname === "/api/cost" && method === "GET") {   // cost of every project, merged (one failing project only gets an `error` entry)
+    const r = url.searchParams.get("range") || "7d", g = url.searchParams.get("agent") || "all";
+    const range = ["24h", "7d", "30d", "all"].includes(r) ? r : "7d", agent = ["planner", "dev", "techlead", "rest"].includes(g) ? g : "all";
+    const parts = await Promise.all(rooms().map(async (x) => {
+      if (!fs.existsSync(x.path)) return { name: x.name, data: { error: "thư mục project không còn tồn tại" } };
+      try { return { name: x.name, data: await py(x, ["cost", range, agent]) }; } catch (e) { return { name: x.name, data: { error: e.message } }; }
+    }));
+    return json(res, 200, { ...mergeCosts(parts), range, agent });
   }
   if (url.pathname === "/api/default" && method === "POST") {
     const b = await bodyOf(req);
