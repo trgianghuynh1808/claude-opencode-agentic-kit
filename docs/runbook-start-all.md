@@ -1,13 +1,14 @@
-# Runbook: bật lại toàn bộ (tea party + dashboard + bridge)
+# Runbook: bật lại toàn bộ (tea party + dashboard + bridge + daemon phòng)
 
-Dùng khi nói "start lại room tea và agent dashboard". Làm **đủ 3 thành phần**, đừng bỏ bridge:
-không có bridge thì Telegram không có phản hồi.
+Dùng khi nói "start lại room tea và agent dashboard". Làm **đủ 4 thành phần**. Thiếu bridge thì Telegram không nhận tin;
+thiếu **daemon phòng** (manager + watcher) thì bridge nhận tin nhưng không agent nào làm việc.
 
 | Thành phần | Chạy bằng | Tên | Cổng |
 |---|---|---|---|
 | Agent dashboard | tmux | `agent-dashboard` | 4777 (127.0.0.1) |
 | Tea party (room) | tmux | `tea-party` | 5173 (client), 2567 (server) |
 | Bridge bot | pm2 | `agent-bridge` | không có (Telegram long-poll) |
+| Daemon phòng (agent) | pm2 | `room-tea-party-two-player-manager`, `...-watcher` | không có |
 
 Đường dẫn gốc: `/home/administrator/Documents/projects/me`
 
@@ -24,7 +25,8 @@ export PATH=$HOME/.nvm/versions/node/v20.19.5/bin:$PATH
 
 ```bash
 tmux ls                     # mong đợi: agent-dashboard, tea-party
-pm2 list                    # mong đợi: agent-bridge online
+pm2 list                    # mong đợi: agent-bridge + 2 process room-* online
+kit status                  # phòng phải "chạy"
 ss -ltn | grep -E "4777|5173|2567"
 ```
 
@@ -41,6 +43,11 @@ tmux new-session -d -s tea-party "export PATH=\$HOME/.nvm/versions/node/v20.19.5
 
 # Bridge (pm2 nếu có; tự build lần đầu)
 claude-opencode-agentic-kit/bridge-bot/bridge.sh start
+
+# Daemon phòng: BẮT BUỘC để agent phản hồi (chạy trong thư mục project của phòng)
+cd tea-party-two-player
+claude-opencode-agentic-kit/scripts/agent-room.sh start
+kit status    # cột CHẠY phải là "chạy", TỰ ĐỘNG là "BẬT"
 ```
 
 Muốn restart (không chỉ start) dashboard/bridge: chạy `... stop` rồi `... start`.
@@ -78,4 +85,8 @@ Nếu session tmux biến mất ngay sau khi tạo = process crash. Chạy thẳ
 ## Lưu ý đã gặp
 
 - `saveImage failed: fetch failed` trong error log của bridge chỉ liên quan việc lưu ảnh, không chặn nhắn tin.
+- Bridge online mà phòng "dừng" = tin nhắn vào hộp thư nhưng không ai xử lý (đã gặp).
 - Sau khi reboot máy, cả 3 đều tắt (tmux/pm2 không tự khởi động lại): làm lại từ bước 2.
+- `kit upgrade` chỉ chạy khi phòng rảnh: không task `in_progress`, AUTO_MODE tắt, **cây git sạch** (commit `.agents/config.sh` và `CLAUDE.md`/`AGENTS.md` trước). Nó tự dừng phòng, nâng cấp, restart bridge và bật lại phòng. Task `in_progress` luôn chặn, kể cả `KIT_UPGRADE_FORCE=1`.
+- Dừng tạm giữa chừng: `python3 .agents/bin/room-ops.py stop` rồi `resume` (chạy trong thư mục project). Dừng bằng `agent-room.sh stop` mà không `room-ops.py stop` có thể làm preflight tắt AUTO_MODE ("watcher không chạy"). Sau khi chạy lại, kiểm tra `kit status` cột TỰ ĐỘNG là "BẬT".
+- Tea party: verify chỉ chạy các spec liên quan chức năng, không chạy cả bộ `npx playwright test` (khoảng 130 test, 10-25 phút, làm máy quá tải). Quy tắc nằm ở `CLAUDE.md` dòng Verify và `AGENTS.md` mục Testing Rules của project.
