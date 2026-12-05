@@ -35,6 +35,10 @@ Rooms created before these keys existed use the defaults above (`kit upgrade` ad
 `run-task.sh` reads it via `scripts/room-env.sh`: Verify takes `DEFAULT_VERIFY_URL` and replaces its port with `APP_PORT`, and task branches are cut from the
 staging branch. Without a `room.env` everything behaves as in the single-project mode.
 
+## Projects that already have their own `CLAUDE.md`
+
+`install.sh` and `kit upgrade` never overwrite an existing `CLAUDE.md` or `AGENTS.md`, but the kit's working rules (planning format, Autopilot, `AUTO_MODE`, ship) live in the template `CLAUDE.md`. So they are also written to `.agents/WORKFLOW.md` on every install and upgrade (generated, do not edit; project rules stay in `CLAUDE.md` and `AGENTS.md`). The manager daemon tells the Planner and Tech Lead to read `.agents/WORKFLOW.md`, and falls back to `CLAUDE.md` for rooms installed before this file existed. When `AGENTS.md` is created next to an existing `CLAUDE.md`, it starts with a note that points to both files, because OpenCode reads `AGENTS.md` first. Test: `tools/test-workflow-file.sh`. Rooms need `kit upgrade` to get `WORKFLOW.md` and the new prompt.
+
 ## Context from sibling repos (`CONTEXT_DIRS`)
 
 A big project often needs the code of other repos next to it (for example a folder holding many services). A headless OpenCode run auto-rejects every read outside the project, so list those folders in `.agents/room.env`, one per line (or separated by `;`), optionally `path|short description`:

@@ -33,6 +33,8 @@ LOCK="$AG/manager.lock"
 SIG="$AG/manager.sig"
 ACTIVITY="$LOGDIR/activity.log"   # log gộp, có màu và giờ — cửa sổ dashboard của agent-room đọc file này
 OPS="$AG/bin/room-ops.py"   # bản sao cố định (git-ignore): cây làm việc đổi theo nhánh nên scripts/room-ops.py có thể không tồn tại ở nhánh task cũ
+# Luật làm việc của kit: .agents/WORKFLOW.md (project có CLAUDE.md riêng vẫn có đủ luật); không có (room cũ) thì CLAUDE.md như trước
+wf_file() { [[ -f "$AG/WORKFLOW.md" ]] && echo "$AG/WORKFLOW.md" || echo CLAUDE.md; }
 POLL="${POLL:-3}"
 CLAUDE_FLAGS="${CLAUDE_FLAGS:---dangerously-skip-permissions}"
 MANAGER_PROMPT="${MANAGER_PROMPT:-$AG/MANAGER.md}"
@@ -218,8 +220,8 @@ run_claude() { # vai(manager|techlead|planner) prompt [nhãn]
     # CLAUDE.md không tự nạp trong OpenCode (nó đọc AGENTS.md), nên nhắc đọc luật của vai trước
     local pre="" tmo envp=()
     case "$key" in
-      PLAN)   pre="Trước tiên đọc CLAUDE.md ở gốc project (mục Autopilot/AUTO_MODE và luật lên plan), rồi làm đúng việc dưới đây." ;;
-      FINISH) pre="Trước tiên đọc CLAUDE.md ở gốc project (mục Autopilot/AUTO_MODE: luật verify, review và merge), rồi làm đúng việc dưới đây." ;;
+      PLAN)   pre="Trước tiên đọc $(wf_file) (mục Autopilot/AUTO_MODE và luật lên plan), rồi làm đúng việc dưới đây." ;;
+      FINISH) pre="Trước tiên đọc $(wf_file) (mục Autopilot/AUTO_MODE: luật verify, review và merge), rồi làm đúng việc dưới đây." ;;
     esac
     case "$key" in FINISH) tmo="${FINISH_TIMEOUT:-3600}" ;; MANAGER) tmo="${MANAGER_TIMEOUT:-300}" ;; *) tmo="${PLAN_TIMEOUT:-600}" ;; esac
     # Chế độ chỉ đọc (/plan, Manager không công cụ): OpenCode không có cờ --tools, nên tắt quyền ghi và chạy lệnh
@@ -299,7 +301,7 @@ manager_prompt() { # MODE extra
 
 techlead_prompt() { # phase id slug [opencode-status plan-file]
   local who="Tech Lead"; [[ "$1" == plan || "$1" == revise ]] && who="Planner"
-  local common="Bạn là $who (Claude Code) trong phòng tự động (AUTO_MODE=true). Làm theo CLAUDE.md, mục Autopilot/AUTO_MODE.
+  local common="Bạn là $who (Claude Code) trong phòng tự động (AUTO_MODE=true). Làm theo $(wf_file), mục Autopilot/AUTO_MODE.
 Nhánh nền là '$STAGING_BRANCH' (không phải $MAIN_BRANCH). Task: $2, slug: $3 (xem tiêu đề trên .agents/board.md).
 Không hỏi người dùng, không dừng chờ input. Tin nhắn cuối của bạn chỉ ghi vào log, không ai đọc: viết đúng MỘT dòng (ví dụ: Xong plan T05), đừng tóm tắt lại plan hay kết quả vì daemon tự đọc file task và git để báo cho người dùng. Gặp việc không làm được: đặt task thành [BLOCKED] trên board.md, ghi lý do vào Activity Log, rồi dừng.
 KHÔNG kill hay dừng tiến trình bạn không tự khởi động (kể cả dev server của người dùng). Nếu server đang chạy không phù hợp (thiếu biến môi trường như ADMIN_TOKEN), hãy dùng cổng khác cho server của bạn hoặc ghi rõ vào mục Verify; đừng kill server của người dùng.
@@ -365,7 +367,7 @@ Manager chuyển cho bạn câu hỏi của người dùng (Product Owner):
 $1
 ---
 Cách làm:
-1. Đọc AGENTS.md, CLAUDE.md và .agents/board.md để nắm bối cảnh. Sau đó chỉ đọc những file hoặc thư mục cần để trả lời, đừng quét cả repo.
+1. Đọc AGENTS.md, CLAUDE.md (nếu có), .agents/WORKFLOW.md (nếu có) và .agents/board.md để nắm bối cảnh. Sau đó chỉ đọc những file hoặc thư mục cần để trả lời, đừng quét cả repo.
 2. Trả lời dựa trên code thật, dẫn chứng bằng đường dẫn file (và tên hàm nếu có). Chỗ nào không chắc hoặc không thấy trong repo thì nói rõ là chưa chắc, đừng đoán.
 3. Nếu câu hỏi là yêu cầu làm tính năng hay sửa lỗi thì đừng làm. Hãy phân tích hướng làm, các file sẽ động tới, rủi ro, và đề xuất cách chia thành các task nhỏ (mỗi task một dòng).
 Trả về văn bản markdown tiếng Việt gồm các mục: Kết luận ngắn (2-3 câu), Chi tiết kỹ thuật (gạch đầu dòng), File liên quan, Rủi ro hoặc điều chưa chắc, Gợi ý việc nên làm (nếu có). Đây là báo cáo gửi cho Manager nên không cần giọng thân mật.

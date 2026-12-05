@@ -30,7 +30,7 @@ AG=.agents; LOGDIR="$AG/logs"; ACTIVITY="$LOGDIR/activity.log"; OPS="$KIT/script
 CLAUDE_FLAGS="--dangerously-skip-permissions"; MODEL_TECHLEAD=sonnet; MODEL_MANAGER=haiku; MAX_TURNS_TECHLEAD=20; MAX_TURNS_MANAGER=5; PROGRESS_PID=""; CUR_SLUG=""
 # Trích nguyên hàm thật từ manager-loop.sh (có hàm một dòng như c_role, có hàm nhiều dòng)
 extract() { awk -v fn="$1" '$0 ~ ("^" fn "[(][)] [{]") { print; if ($0 ~ /[}][[:space:]]*$/) exit; inside=1; next } inside { print; if ($0 ~ /^[}]/) exit }' "$SRC"; }
-for fn in c_role log role_key with_timeout engines_expired run_claude; do eval "$(extract "$fn")"; done
+for fn in c_role log role_key with_timeout engines_expired run_claude wf_file; do eval "$(extract "$fn")"; done
 say_user() { printf '%s\n' "$1" >> "$KT/said"; }
 report_progress() { :; }
 fail=0
@@ -49,6 +49,11 @@ check "không đặt gì: lên plan và verify đều gọi claude, model theo M
 echo "từng vai sang OpenCode"
 reset; PLAN_ENGINE=opencode; PLAN_MODEL=openai/gpt-plan
 run_claude techlead "lập plan" "T01 lên plan" >/dev/null 2>&1
+check "PLAN: chưa có .agents/WORKFLOW.md (room cũ) thì prompt trỏ tới CLAUDE.md" 'calls | grep -q "đọc CLAUDE.md (mục"'
+mkdir -p "$AG"; : > "$AG/WORKFLOW.md"; reset; PLAN_ENGINE=opencode; PLAN_MODEL=openai/gpt-plan
+run_claude techlead "lập plan" "T01 lên plan" >/dev/null 2>&1
+check "PLAN: có .agents/WORKFLOW.md thì prompt trỏ tới file đó, không phải CLAUDE.md" 'calls | grep -q "đọc .agents/WORKFLOW.md (mục" && ! calls | grep -q "đọc CLAUDE.md (mục"'
+rm -f "$AG/WORKFLOW.md"; reset; PLAN_ENGINE=opencode; PLAN_MODEL=openai/gpt-plan; run_claude techlead "lập plan" "T01 lên plan" >/dev/null 2>&1
 check "PLAN: lên plan chạy opencode với đúng model, không gọi claude"             '[[ "$(n_calls opencode)" == 1 && "$(n_calls claude)" == 0 ]] && grep -q "opencode|run --model openai/gpt-plan --format json Trước tiên đọc CLAUDE.md.*luật lên plan" "$KT/calls"'
 check "kết quả được ghi vào usage.log với engine opencode và đúng model"         'grep -q "\"engine\": \"opencode\"" "$LOGDIR/usage.log" && grep -q "openai/gpt-plan" "$LOGDIR/usage.log"'
 run_claude techlead "xong" "T01 verify, review, merge" >/dev/null 2>&1

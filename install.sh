@@ -67,8 +67,26 @@ echo "$KIT_DIR" > "$TARGET/.agents/kit-dir"   # agent-room.sh dùng để tìm b
 
 echo ""
 echo "Cấu hình và template:"
+HAD_CLAUDE=0; [[ -e "$TARGET/CLAUDE.md" ]] && HAD_CLAUDE=1
+HAD_AGENTS=0; [[ -e "$TARGET/AGENTS.md" ]] && HAD_AGENTS=1
 copy_once template/CLAUDE.md                 CLAUDE.md
 copy_once template/AGENTS.md                 AGENTS.md
+# Luật làm việc của kit (Planning, Autopilot, AUTO_MODE, Ship) luôn nằm ở .agents/WORKFLOW.md, kể cả khi project đã có CLAUDE.md riêng
+# (copy_once giữ nguyên file đó nên nó không có các luật này). Daemon dặn agent đọc file này trước; không có thì mới rơi về CLAUDE.md.
+mkdir -p "$TARGET/.agents"
+{ echo "<!-- Sinh từ template/CLAUDE.md của kit mỗi lần cài hoặc upgrade: đừng sửa tay. Luật riêng của project để ở CLAUDE.md và AGENTS.md. -->"
+  sed '1{/^@AGENTS.md$/d}' "$KIT_DIR/template/CLAUDE.md"; } > "$TARGET/.agents/WORKFLOW.md"
+echo "  ✓ .agents/WORKFLOW.md"
+if [[ "$HAD_CLAUDE" == 1 && "$HAD_AGENTS" == 0 ]]; then   # AGENTS.md mới tạo cạnh một CLAUDE.md có sẵn: trỏ sang đó để OpenCode (đọc AGENTS.md trước) không bỏ sót
+  python3 - "$TARGET/AGENTS.md" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf8").read().split("\n")
+note = ["", "> Project này đã có `CLAUDE.md` (bản đồ, lệnh, quy ước): ĐỌC NÓ TRƯỚC khi làm. Luật làm việc của kit (plan, verify, ship) nằm ở `.agents/WORKFLOW.md`.", "> Các mục TODO bên dưới chỉ cần điền phần CLAUDE.md chưa nói; không chép lại.", ""]
+open(p, "w", encoding="utf8").write("\n".join(lines[:1] + note + lines[1:]))
+PY
+  echo "  ✓ AGENTS.md trỏ sang CLAUDE.md có sẵn"
+fi
 copy_once template/.agents/config.sh         .agents/config.sh
 copy_once template/.agents/tasks/_TEMPLATE.md .agents/tasks/_TEMPLATE.md
 mkdir -p "$TARGET/.agents/queue" "$TARGET/.agents/status"
