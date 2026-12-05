@@ -169,7 +169,7 @@ async function health(room: Room): Promise<string> {
   ok(infra, "Bridge đang online (đang nói chuyện với bạn nè)");
   try { const me = await bot.api.getMe(); ok(infra, `Bot Manager: @${me.username}`); }
   catch (e) { bad(infra, `Bot Manager: token lỗi (${(e as Error).message})`, "bot Manager (token)"); }
-  for (const [role, token, label] of [["techlead", process.env.BOT_TOKEN_TECHLEAD, "Bot Tech Lead"], ["dev", process.env.BOT_TOKEN_DEV, "Bot Senior Dev"]] as const) {
+  for (const [role, token, label] of [["planner", process.env.BOT_TOKEN_PLANNER, "Bot Planner"], ["techlead", process.env.BOT_TOKEN_TECHLEAD, "Bot Tech Lead"], ["dev", process.env.BOT_TOKEN_DEV, "Bot Senior Dev"]] as const) {
     if (!token) { warn(infra, `${label}: đang dùng chung bot chính (chưa có token riêng)`); continue; }
     try { const me = await roleApis[role].getMe(); ok(infra, `${label}: @${me.username}`); }
     catch (e) { warn(infra, `${label}: token lỗi (${(e as Error).message}), tin của vai này sẽ không gửi được`); }
@@ -554,7 +554,7 @@ function runKit(args: string[]): Promise<{ code: number | null; out: string }> {
 /** Warnings for role bots that cannot post in the group (a Topic has no member list: any bot in the group can post in it). */
 async function botsNotInGroup(): Promise<string[]> {
   const warns: string[] = [];
-  for (const [role, token, label] of [["techlead", process.env.BOT_TOKEN_TECHLEAD, "Tech Lead"], ["dev", process.env.BOT_TOKEN_DEV, "Senior Dev"]] as const) {
+  for (const [role, token, label] of [["planner", process.env.BOT_TOKEN_PLANNER, "Planner"], ["techlead", process.env.BOT_TOKEN_TECHLEAD, "Tech Lead"], ["dev", process.env.BOT_TOKEN_DEV, "Senior Dev"]] as const) {
     if (!token) continue;
     try {
       const me = await roleApis[role].getMe();
@@ -725,7 +725,7 @@ if (!DISCOVERY) {
   }
 }
 console.log(`ADMIN_USER_ID=${ADMIN_USER_ID} TELEGRAM_CHAT_ID=${CHAT_ID}`);
-console.log(`Identities: manager=main, techlead=${process.env.BOT_TOKEN_TECHLEAD ? "own bot" : "main bot (label)"}, dev=${process.env.BOT_TOKEN_DEV ? "own bot" : "main bot (label)"}`);
+console.log(`Identities: manager=main, planner=${process.env.BOT_TOKEN_PLANNER ? "own bot" : "main bot (label)"}, techlead=${process.env.BOT_TOKEN_TECHLEAD ? "own bot" : "main bot (label)"}, dev=${process.env.BOT_TOKEN_DEV ? "own bot" : "main bot (label)"}`);
 console.log(DISCOVERY ? "Discovery mode: send any message in the group/Topic to get the ids." : `Bridge bot up. Rooms file: ${ROOMS_FILE}`);
 bot.start().catch((err) => {
   console.error("Bridge stopped:", (err as Error).message);

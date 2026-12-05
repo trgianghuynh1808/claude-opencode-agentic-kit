@@ -106,8 +106,8 @@ Producers write plain text with a tiny markdown subset (`**bold**`, `` `code` ``
 rejects the markup the raw text is sent instead, so a message is never lost. Step texts are trimmed at a word boundary without leaving a dangling backtick.
 Claude-written messages follow the same style (it is part of the daemon prompt and `.agents/MANAGER.md`). `cd bridge-bot && npm test` checks the converter.
 
-By default all three use the main bot and only the label differs. For separate identities (own name and avatar), create two more bots in BotFather,
-add them to the group as ordinary members (admin is not needed: they only send, and Group Privacy does not matter), and set `BOT_TOKEN_TECHLEAD` and `BOT_TOKEN_DEV` in `bridge-bot/.env`. They only send: commands, reactions and the Ship button
+By default all four use the main bot and only the label differs. For separate identities (own name and avatar), create up to three more bots in BotFather,
+add them to the group as ordinary members (admin is not needed: they only send, and Group Privacy does not matter), and set `BOT_TOKEN_PLANNER`, `BOT_TOKEN_TECHLEAD` and `BOT_TOKEN_DEV` in `bridge-bot/.env`. They only send: commands, reactions and the Ship button
 stay on the main bot, so a message that needs approval is always sent by the Manager. The startup log shows which identity each role uses.
 
 ## The `kit` command (add, upgrade, status)
