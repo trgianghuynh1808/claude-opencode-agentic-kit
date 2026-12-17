@@ -111,7 +111,7 @@ The two agents never talk to each other directly. **All context lives in the rep
 ## Installation
 
 ```bash
-git clone https://github.com/<you>/claude-opencode-agentic-kit.git
+git clone https://github.com/trgianghuynh1808/claude-opencode-agentic-kit.git
 cd claude-opencode-agentic-kit
 ./install.sh /path/to/your-project
 ```
